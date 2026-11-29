@@ -41,3 +41,11 @@ Note: This will impact Vite dev & build performances.
 ## Expanding the ESLint configuration
 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+
+## Install AI Chat Capture from ThoughtFlow
+
+Click the existing AI Chat Capture ON button after selecting a mind-map node. If the extension is missing, a setup dialog provides the ZIP and browser-specific unpacked installation steps. Extract the ZIP, enable Developer mode in the browser's extensions page, then select the `thoughtflow-capture` folder via Load unpacked. Keep the ThoughtFlow tab open; the extension connects automatically. If your browser does not inject the bridge into an already-open tab, save your work before refreshing and turn capture ON again.
+
+`npm run dev` and `npm run build` generate `public/thoughtflow-capture.zip` automatically (the ZIP is not committed). It contains the direct-capture extension only, excludes tests, and uses blank legacy hosted API credentials. The existing hosted packaging command is unchanged. No store account or extra npm dependencies are needed.
+
+Focused checks: `node --test tests/extension-setup.test.mjs`, `node chrome-extension/test/reload-repairs-ai-tabs.mjs`.

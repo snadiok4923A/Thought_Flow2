@@ -47,6 +47,7 @@ const ctx = {
   document: { documentElement: { setAttribute() {} } },
   chrome: {
     runtime: {
+      id: "test-extension",
       onMessage: { addListener(fn) { onMessage = fn; } },
       sendMessage() {},
     },
@@ -57,6 +58,17 @@ vm.runInNewContext(source, ctx);
 
 assert.equal(typeof onMessage, "function", "bridge registers a message listener");
 assert.ok(posted.some((m) => m.source === "thoughtflow-bridge-ready"));
+
+// Setup probes do not touch existing capture requests; invalid contexts cannot answer.
+const ping = { source: ctx.window, origin: ctx.window.location.origin,
+  data: { source: "thoughtflow-setup-ping", nonce: "setup-test" } };
+for (const listener of windowListeners.get("message") || []) listener(ping);
+assert.ok(posted.some((m) => m.source === "thoughtflow-setup-pong" && m.nonce === "setup-test"));
+delete ctx.chrome.runtime.id;
+const before = posted.length;
+for (const listener of windowListeners.get("message") || []) listener(ping);
+assert.equal(posted.length, before);
+ctx.chrome.runtime.id = "test-extension";
 
 // 1) The app never acks (reloading / crashed render): bounded failure.
 let first = null;
