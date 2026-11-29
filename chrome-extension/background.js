@@ -506,8 +506,11 @@ chrome.runtime.onInstalled.addListener(async () => {
   // those tabs navigate. Repair supported tabs now.
   try {
     const tabs = await chrome.tabs.query({});
-    await Promise.all((tabs || []).filter((tab) => captureFilesForUrl(tab.url))
-      .map((tab) => ensureAICapture(tab)));
+    await Promise.all((tabs || []).map((tab) => {
+      if (isThoughtFlowUrl(tab.url)) return ensureThoughtFlowBridge(tab);
+      if (captureFilesForUrl(tab.url)) return ensureAICapture(tab);
+      return undefined;
+    }));
   } catch (error) {
     dbg("ai-capture-repair-failed", error?.message || "tab discovery");
   }

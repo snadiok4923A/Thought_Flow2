@@ -40,6 +40,8 @@ import PdfViewer from './components/PdfViewer';
 import FilePreviewModal from './components/FilePreviewModal';
 import MindMapNode from './components/MindMapNode';
 import AiCapturePanel from './components/AiCapturePanel';
+import ExtensionSetupDialog from './components/ExtensionSetupDialog';
+import { probeCaptureBridge } from './utils/extensionSetup';
 import {
   fetchCaptureSync,
   putCaptureSession,
@@ -662,6 +664,8 @@ export default function ThoughtFlowApp() {
   });
   // Live mirror so the poller never reads stale state
   const aiCaptureStateRef = useRef(aiCapture);
+  const [captureSetupOpen, setCaptureSetupOpen] = useState(false);
+  const captureSetupIntentRef = useRef(null);
   const aiApplyingRef = useRef(false);
   // captureId → nodeId for pairs already turned into nodes this browser
   // (persisted in localStorage). A lost/slow ack must never duplicate a node.
@@ -1690,7 +1694,8 @@ export default function ThoughtFlowApp() {
       if (session) {
         const remoteDir = normalizeCaptureDirection(session.direction);
         if (remoteDir !== state.direction) patch.direction = remoteDir;
-        if (session.enabled !== state.enabled) {
+        // Do not let a legacy shared session enable capture during a local setup or after cancellation.
+        if (session.enabled !== state.enabled && (!session.enabled || (extFresh && !captureSetupIntentRef.current))) {
           patch.enabled = session.enabled;
           const rootNode = session.rootNodeId ? findNodeById(treeDataRef.current, session.rootNodeId) : null;
           if (rootNode) {
@@ -1755,7 +1760,7 @@ export default function ThoughtFlowApp() {
   }, [applyAiCaptureItems, flushPendingAcks, updateAiCapture]);
 
   // Panel controls ----------------------------------------------------------------
-  const handleAiCaptureToggle = useCallback(async (nextEnabled) => {
+  const setAiCaptureEnabled = useCallback(async (nextEnabled) => {
     if (nextEnabled) {
       if (!treeData) {
         updateAiCapture({ message: 'Open a mind map first.' });
@@ -1793,6 +1798,41 @@ export default function ThoughtFlowApp() {
       }
     }
   }, [activeNode, treeData, updateAiCapture]);
+
+  const handleAiCaptureToggle = useCallback(async (nextEnabled) => {
+    if (!nextEnabled || !treeData || !activeNode) {
+      if (!nextEnabled) {
+        captureSetupIntentRef.current = 'cancelled';
+        setCaptureSetupOpen(false);
+      }
+      return setAiCaptureEnabled(nextEnabled);
+    }
+    if (['checking', 'waiting'].includes(captureSetupIntentRef.current)) return;
+    captureSetupIntentRef.current = 'checking';
+    const ready = await probeCaptureBridge();
+    if (captureSetupIntentRef.current !== 'checking') return;
+    if (!ready) {
+      captureSetupIntentRef.current = 'waiting';
+      updateAiCapture({ enabled: false, message: '' });
+      setCaptureSetupOpen(true);
+      return;
+    }
+    captureSetupIntentRef.current = null;
+    return setAiCaptureEnabled(true);
+  }, [activeNode, treeData, setAiCaptureEnabled, updateAiCapture]);
+
+  const cancelCaptureSetup = useCallback(() => {
+    captureSetupIntentRef.current = 'cancelled';
+    setCaptureSetupOpen(false);
+    updateAiCapture({ enabled: false });
+  }, [updateAiCapture]);
+
+  const finishCaptureSetup = useCallback(() => {
+    if (captureSetupIntentRef.current !== 'waiting') return;
+    captureSetupIntentRef.current = null;
+    setCaptureSetupOpen(false);
+    void setAiCaptureEnabled(true);
+  }, [setAiCaptureEnabled]);
 
   const handleAiCaptureDirection = useCallback(async (direction) => {
     // Only FUTURE nodes use the new direction — nothing is rearranged.
@@ -2418,6 +2458,7 @@ export default function ThoughtFlowApp() {
   //   Ctrl+Alt+R   → toggle Read Mode
   useEffect(() => {
     const handleShortcuts = (e) => {
+      if (captureSetupIntentRef.current === 'waiting') return;
       if (e.key === 'Escape') {
         if (showClearWarningModal) {
           setShowClearWarningModal(false);
@@ -4225,6 +4266,10 @@ export default function ThoughtFlowApp() {
           onDirection={handleAiCaptureDirection}
           onUseSelected={handleAiCaptureUseSelected}
         />
+      )}
+
+      {captureSetupOpen && !isReadMode && treeData && (
+        <ExtensionSetupDialog onCancel={cancelCaptureSetup} onConnected={finishCaptureSetup} />
       )}
 
       {/* Delete Confirmation Warning Modal for Parent Nodes with Children */}

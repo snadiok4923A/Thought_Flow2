@@ -21,7 +21,21 @@
 // Chrome extension content scripts run in an isolated JavaScript world.
 // Use a DOM attribute (shared with the page) for presence detection.
 document.documentElement.setAttribute("data-thoughtflow-bridge", "ready");
+document.documentElement.setAttribute("data-thoughtflow-bridge-probe", "1");
 window.postMessage({ source: "thoughtflow-bridge-ready" }, "*");
+
+// Setup-only liveness check; no chat data or permissions are exchanged.
+window.addEventListener("message", (event) => {
+  if (event.source !== window || event.origin !== window.location.origin) return;
+  const data = event.data;
+  if (data?.source !== "thoughtflow-setup-ping" || typeof data.nonce !== "string") return;
+  try {
+    if (!chrome.runtime.id) return; // extension disabled/uninstalled
+    window.postMessage({ source: "thoughtflow-setup-pong", nonce: data.nonce }, window.location.origin);
+  } catch {
+    /* invalidated extension context */
+  }
+});
 
 // The page ack must be bounded: if the React app has not mounted its listener
 // (reloading, wrong route, crashed render) the port would otherwise stay open
