@@ -1665,6 +1665,7 @@ export default function ThoughtFlowApp() {
     let cancelled = false;
 
     const poll = async () => {
+      if (captureSetupIntentRef.current === 'waiting') return;
       const state = aiCaptureStateRef.current;
       // Direct mode must not adopt stale API state or report false 'Connected: No'.
       if (hasDirectBridge()) {
@@ -1681,7 +1682,7 @@ export default function ThoughtFlowApp() {
         if (!cancelled && direct && !state.connected) updateAiCapture({ connected: true });
         return;
       }
-      if (cancelled || hasDirectBridge() || !sync) return;
+      if (cancelled || hasDirectBridge() || !sync || captureSetupIntentRef.current === 'waiting') return;
 
       const { session, extensionLastSeen } = sync;
       // "Connected" = backend reachable AND the extension is actually
@@ -1801,7 +1802,7 @@ export default function ThoughtFlowApp() {
 
   const handleAiCaptureToggle = useCallback(async (nextEnabled) => {
     if (!nextEnabled || !treeData || !activeNode) {
-      if (!nextEnabled) {
+      if (!nextEnabled && captureSetupIntentRef.current) {
         captureSetupIntentRef.current = 'cancelled';
         setCaptureSetupOpen(false);
       }
@@ -1811,13 +1812,18 @@ export default function ThoughtFlowApp() {
     captureSetupIntentRef.current = 'checking';
     const ready = await probeCaptureBridge();
     if (captureSetupIntentRef.current !== 'checking') return;
+    if (!treeDataRef.current || !findNodeById(treeDataRef.current, activeNode.id)) {
+      captureSetupIntentRef.current = null;
+      return;
+    }
     if (!ready) {
       captureSetupIntentRef.current = 'waiting';
-      updateAiCapture({ enabled: false, message: '' });
+      updateAiCapture({ enabled: false, connected: false, message: '' });
       setCaptureSetupOpen(true);
       return;
     }
     captureSetupIntentRef.current = null;
+    updateAiCapture({ connected: true });
     return setAiCaptureEnabled(true);
   }, [activeNode, treeData, setAiCaptureEnabled, updateAiCapture]);
 
@@ -1831,8 +1837,9 @@ export default function ThoughtFlowApp() {
     if (captureSetupIntentRef.current !== 'waiting') return;
     captureSetupIntentRef.current = null;
     setCaptureSetupOpen(false);
+    updateAiCapture({ connected: true });
     void setAiCaptureEnabled(true);
-  }, [setAiCaptureEnabled]);
+  }, [setAiCaptureEnabled, updateAiCapture]);
 
   const handleAiCaptureDirection = useCallback(async (direction) => {
     // Only FUTURE nodes use the new direction — nothing is rearranged.

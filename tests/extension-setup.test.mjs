@@ -17,7 +17,11 @@ test("bridge setup recognizes missing, legacy, live, and stale extensions", asyn
     queueMicrotask(() => fakeWindow.dispatchEvent(event));
   };
   globalThis.window = fakeWindow;
-  globalThis.document = { documentElement: { getAttribute: (name) => attrs.get(name) } };
+  globalThis.document = { documentElement: {
+    getAttribute: (name) => attrs.get(name),
+    setAttribute: (name, value) => attrs.set(name, value),
+    removeAttribute: (name) => attrs.delete(name),
+  } };
   try {
     assert.equal(await probeCaptureBridge(10), false);
     attrs.set("data-thoughtflow-bridge", "ready");
@@ -26,6 +30,10 @@ test("bridge setup recognizes missing, legacy, live, and stale extensions", asyn
     assert.equal(await probeCaptureBridge(10), true);
     answer = false;
     assert.equal(await probeCaptureBridge(10), false);
+    assert.equal(attrs.has("data-thoughtflow-bridge"), false);
+    answer = true;
+    assert.equal(await probeCaptureBridge(10), true);
+    assert.equal(attrs.get("data-thoughtflow-bridge"), "ready");
   } finally {
     delete globalThis.window;
     delete globalThis.document;

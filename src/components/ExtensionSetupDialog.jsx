@@ -4,6 +4,7 @@ import { probeCaptureBridge } from "../utils/extensionSetup";
 
 const getBrowser = () => {
   const ua = navigator.userAgent;
+  if (/Android|Mobile|iPhone|iPad/.test(ua)) return { url: "chrome://extensions", supported: false };
   if (/Edg\//.test(ua)) return { url: "edge://extensions", supported: true };
   if (/OPR\//.test(ua)) return { url: "opera://extensions", supported: true };
   if (/Chrome\//.test(ua) && !/Android|Mobile/.test(ua)) return { url: "chrome://extensions", supported: true };
