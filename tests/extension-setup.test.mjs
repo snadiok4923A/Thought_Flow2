@@ -2,18 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import { probeCaptureBridge } from "../src/utils/extensionSetup.js";
+import { probeCaptureBridge, getCaptureBridgeInfo, needsExtensionUpdate, extensionDownloadUrl } from "../src/utils/extensionSetup.js";
 
 test("bridge setup recognizes missing, legacy, live, and stale extensions", async () => {
   const attrs = new Map();
   const fakeWindow = new EventTarget();
   fakeWindow.location = { origin: "https://example.test" };
   let answer = true;
+  let version;
   fakeWindow.postMessage = (data) => {
     if (!answer) return;
     const event = new Event("message");
     Object.assign(event, { source: fakeWindow, origin: fakeWindow.location.origin,
-      data: { source: "thoughtflow-setup-pong", nonce: data.nonce } });
+      data: { source: "thoughtflow-setup-pong", nonce: data.nonce, version } });
     queueMicrotask(() => fakeWindow.dispatchEvent(event));
   };
   globalThis.window = fakeWindow;
@@ -27,6 +28,9 @@ test("bridge setup recognizes missing, legacy, live, and stale extensions", asyn
     attrs.set("data-thoughtflow-bridge", "ready");
     assert.equal(await probeCaptureBridge(10), true);
     attrs.set("data-thoughtflow-bridge-probe", "1");
+    assert.deepEqual(await getCaptureBridgeInfo(10), { connected: true, version: null });
+    version = "1.3.2";
+    assert.deepEqual(await getCaptureBridgeInfo(10), { connected: true, version: "1.3.2" });
     assert.equal(await probeCaptureBridge(10), true);
     answer = false;
     assert.equal(await probeCaptureBridge(10), false);
@@ -64,4 +68,15 @@ test("public ZIP includes the manifest and scripts, excludes tests and hosted cr
   }
   assert.ok([...entries.keys()].every((name) => !name.startsWith(prefix + "test/")));
   assert.equal(entries.get(prefix + "hosted-config.js").toString(), 'globalThis.TF_HOSTED_CONFIG = { apiBase: "", token: "" };\n');
+});
+
+
+test("extension update check handles legacy, older, equal, and newer versions", () => {
+  for (const [installed, latest, expected] of [
+    [null, "1.3.2", true], ["1.3.1", "1.3.2", true],
+    ["1.3.2", "1.3.2", false], ["1.3.10", "1.3.2", false],
+    ["1.3", "1.3.0", false], ["1.2.99", "1.3.0", true],
+    ["invalid", "1.3.2", true], ["1.3.2", "invalid", false],
+  ]) assert.equal(needsExtensionUpdate(installed, latest), expected);
+  assert.equal(extensionDownloadUrl("/Thought_Flow2/", "1.3.2"), "/Thought_Flow2/thoughtflow-capture.zip?v=1.3.2");
 });
