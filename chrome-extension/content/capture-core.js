@@ -13,7 +13,7 @@
 // (console + chrome.storage ring buffer → popup "Diagnostics").
 
 (function () {
-  const SCAN_DEBOUNCE_MS = 350;
+  const SCAN_DEBOUNCE_MS = 200;
   const DEFAULT_STABILITY_MS = 2000;
   const SEEN_CAP = 600;
   const LIVE_INTENT_TTL_MS = 180000; // user input only, never chat history
@@ -23,6 +23,11 @@
   // across full document navigation; unlike JS variables, it survives the
   // transition from / to /c/<id>. Only a question fingerprint is stored.
   const CHATGPT_SEND_SESSION_KEY = "thoughtflow:chatgpt:recent-send:v1";
+  // A platform that reports "generating" and then stops is a genuine
+  // completion signal. Once the indicator goes idle, a short static window is
+  // enough, instead of the conservative no-signal stability window.
+  const COMPLETION_SETTLE_MS = 650;
+  const COMPLETION_SIGNAL_TTL_MS = 15000;
 
   function dbg(event, detail) {
     try {
@@ -95,6 +100,9 @@
       deliveryAttempts: new Map(), // bounded, in-memory transient failures only
       sentAnswers: new Map(), // fp -> answer signature already delivered
       wakeTimer: null, // precise wake-up when the next settle/retry deadline is known
+      sessionActive: true, // website panel armed via direct messaging (no polling)
+      streaming: false, // previously observed streaming state (transition detection)
+      completedAt: 0, // timestamp of the last streaming → idle transition
     };
 
     dbg("content-loaded", selectors.label + " @ " + location.host);
@@ -309,6 +317,37 @@
       }, true);
     }
 
+    // Other platforms (Gemini, Claude, DeepSeek, …) have no dedicated submit
+    // hook, so a question typed before this script finished starting used to
+    // have no live intent and was silently treated as history. Register the
+    // composer text at submit time as well as on input.
+    function genericComposerText() {
+      const el = document.querySelector?.(
+        'textarea, [contenteditable="true"][role="textbox"], ' +
+        '[contenteditable="true"], [role="textbox"]'
+      );
+      return el ? (el.value || el.innerText || el.textContent || "") : "";
+    }
+
+    if (selectors.platform !== "chatgpt" && document.addEventListener) {
+      document.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" || event.shiftKey || event.isComposing ||
+            event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.target?.closest?.('textarea, [contenteditable="true"], [role="textbox"]')) {
+          const text = genericComposerText();
+          if (text) registerLiveInput(text);
+        }
+      }, true);
+      document.addEventListener("click", (event) => {
+        const send = event.target?.closest?.(
+          'button[type="submit"], [data-testid*="send" i], [aria-label*="send" i]'
+        );
+        if (!send) return;
+        const text = genericComposerText();
+        if (text) registerLiveInput(text);
+      }, true);
+    }
+
     // ---- pairing: user → assistant, in document order ----
     // One assistant reply can be rendered as several rows (a markdown body plus
     // a separate code block, or a turn re-mounted in parts). Keeping only the
@@ -400,9 +439,11 @@
             remember(fp);
             dbg("send-dropped", `${resp.reason} (permanent — not retrying)`);
           } else {
-            // Live-only: do not replay this answer when the panel/browser
-            // becomes available much later. The old content is never queued.
-            remember(fp);
+            // Live-only: nothing is queued for later replay. Forget the turn
+            // instead of marking it seen, so re-asking the same question after
+            // the panel comes back is not silently skipped.
+            state.liveTurns.delete(fp);
+            state.retryAfter.delete(fp);
             dbg("live-drop", (resp.reason || "unavailable") + " — no backlog retry");
           }
           return;
@@ -440,6 +481,9 @@
       try {
         if (!selectors.isSupportedPage()) return;
 
+        // Capture stopped by the website: do no work at all until re-armed.
+        if (!state.sessionActive) return;
+
         // Conversation switch (or first load) → baseline the existing thread so
         // old conversations are never retro-captured.
         const convId = selectors.getConversationId() || "";
@@ -460,10 +504,20 @@
 
         const { pairs, msgCount } = collectPairs();
         const streaming = selectors.isStreaming();
+        // Completion detection: a true → false transition is the platform
+        // saying "this answer is finished". Recorded so the settle window can
+        // be short and still safe.
+        if (state.streaming && !streaming) {
+          state.completedAt = Date.now();
+          dbg("stream-complete", "answer finished streaming — settling");
+        }
+        state.streaming = streaming;
         const enabled = state.settings.captureEnabled;
-        // ChatGPT can pause between streamed sections (including code
-        // blocks), and the stop indicator may disappear briefly. Do not
-        // capture a tiny early fragment while the full answer is pending.
+        // Conservative window used when NO completion signal was observed
+        // (e.g. an answer that rendered in one piece, or an indicator ChatGPT
+        // removed between sections). Do not capture a tiny early fragment
+        // while the full answer may still be pending. When the platform does
+        // signal completion, the shorter completion deadline below applies.
         // Gemini and other platforms keep their existing settings.
         const baseStabilityMs = state.settings.stabilityMs || DEFAULT_STABILITY_MS;
         const stabilityMs = selectors.platform === "chatgpt"
@@ -552,9 +606,21 @@
           // text static for 3× stabilityMs — a stuck streaming indicator
           // can never block capture forever).
           const stableFor = now - st.stableSince;
-          const settledByTime = stableFor >= stabilityMs;
           const stuckStreaming = streaming && stableFor >= stabilityMs * 3;
-          const settled = settledByTime && (!streaming || stuckStreaming);
+          // Completion-triggered settle: the platform already declared the
+          // answer finished, so a short static window is enough. Any extra
+          // token moves stableSince forward and the answer is delivered again
+          // as an UPDATE to the same node. Without a completion signal the
+          // conservative window stays (never truncate a silent answer).
+          const freshCompletion = !streaming && state.completedAt > 0 &&
+            now - state.completedAt < COMPLETION_SIGNAL_TTL_MS;
+          const completionDeadline = freshCompletion
+            ? Math.max(st.stableSince, state.completedAt) + Math.min(stabilityMs, COMPLETION_SETTLE_MS)
+            : Infinity;
+          st.deadline = streaming
+            ? st.stableSince + stabilityMs * 3
+            : Math.min(st.stableSince + stabilityMs, completionDeadline);
+          const settled = now >= st.deadline;
 
           // A freshly typed question is the ONLY automatic exception to the
           // conversation baseline. Streaming old history does not count as live.
@@ -575,7 +641,10 @@
         // random DOM mutation or the 3 s safety interval on a quiet page.
         let wakeIn = Infinity;
         for (const st of state.stats.values()) {
-          const remaining = st.stableSince + stabilityMs - now;
+          const target = typeof st.deadline === "number"
+            ? st.deadline
+            : st.stableSince + stabilityMs;
+          const remaining = target - now;
           if (remaining < wakeIn) wakeIn = remaining;
         }
         for (const t of state.retryAfter.values()) {
@@ -603,6 +672,66 @@
       }, SCAN_DEBOUNCE_MS);
     }
 
+    // ---- Direct session control (website panel ⇄ background) -----------------
+    // Event-driven, no polling: the background pushes the panel state the
+    // moment it changes. ON re-opens the conversation baseline so the very
+    // next submitted question is a live turn (even one typed before enabling),
+    // while old history still never qualifies. OFF stops all work instantly.
+    function applySession(active) {
+      const next = active !== false;
+      if (next === state.sessionActive) return { ok: true, active: next };
+      state.sessionActive = next;
+      state.baselineDone = false;
+      state.stats.clear();
+      state.retryAfter.clear();
+      state.deliveryAttempts.clear();
+      state.completedAt = 0;
+      if (!next) {
+        // OFF: forget typed intents so nothing is delivered after the user
+        // stopped capture.
+        state.liveInputs = [];
+        state.liveTurns.clear();
+        dbg("session-paused", "live capture off");
+      } else {
+        dbg("session-active", "live capture armed");
+        tick();
+      }
+      return { ok: true, active: next };
+    }
+
+    function reportReady() {
+      return {
+        ready: true,
+        platform: selectors.platform,
+        active: state.sessionActive,
+        streaming: (() => { try { return !!selectors.isStreaming(); } catch { return false; } })(),
+      };
+    }
+
+    try {
+      globalThis.TFCapture.applySession = applySession;
+      globalThis.TFCapture.reportReady = reportReady;
+    } catch {
+      /* harness without TFCapture */
+    }
+
+    if (typeof chrome !== "undefined" && chrome?.runtime?.onMessage?.addListener &&
+        !globalThis.__tfCaptureSessionListener) {
+      globalThis.__tfCaptureSessionListener = true;
+      chrome.runtime.onMessage.addListener((message, sender, respond) => {
+        if (!message || typeof message.type !== "string") return false;
+        if (message.type === "TF_CAPTURE_SESSION") {
+          respond?.(applySession(message.active));
+          return false;
+        }
+        if (message.type === "TF_AI_CAPTURE_READY") {
+          respond?.(reportReady());
+          return false;
+        }
+        return false;
+      });
+    }
+
     // Explicit chat-page submissions are tracked as live intent; a normal
     // reload must never import entire existing conversations.
     globalThis.TFCapture.markSubmittedQuestion = markSubmittedQuestion;
@@ -617,6 +746,14 @@
       subtree: true,
       characterData: true,
     });
+
+    // Background tabs throttle timers; visibility changes are not throttled,
+    // so scan immediately when the chat is shown again.
+    if (document.addEventListener) {
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) tick();
+      });
+    }
 
     // Periodic safety scan (catches streamed text updates outside mutations).
     setInterval(tick, 3000);

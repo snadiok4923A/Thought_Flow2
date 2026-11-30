@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ThoughtFlow AI Capture",
-  "version": "1.2.9",
-  "description": "Live Q+A capture for AI chats, with explicit board targeting; Notes remains a manual editor.",
+  "version": "1.3.0",
+  "description": "Live Q+A capture for AI chats with automatic board routing; Notes remains a manual editor.",
   "permissions": [
     "storage",
     "alarms",

@@ -89,16 +89,21 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 // Previously we used .find(), so whichever tab Chrome returned FIRST silently
 // received ALL captures. Prefer the board the user most recently activated.
 // Persist only its tab ID across MV3 service-worker sleeps (not chat text).
-const PREFERRED_BOARD_TAB_KEY = "tfPreferredBoardTabId";
 const PINNED_BOARD_TAB_KEY = "tfPinnedBoardTabId";
-chrome.tabs.onActivated?.addListener(async ({ tabId }) => {
+const ARMED_AT_KEY = "tfArmedAt";
+
+// The destination is ONLY the board whose panel the user turned ON.
+// Focusing another ThoughtFlow tab must never re-target capture (focus is not
+// intent, and two open boards used to split deliveries unpredictably).
+// When that tab closes, the pin is invalidated immediately.
+chrome.tabs.onRemoved?.addListener(async (tabId) => {
   try {
-    const tab = await chrome.tabs.get(tabId);
-    if (isThoughtFlowUrl(tab?.url)) {
-      await chrome.storage.session.set({ [PREFERRED_BOARD_TAB_KEY]: tabId });
-      dbg("board-target", tab.url.startsWith("https:") ? "GitHub Pages" : "localhost");
+    const { [PINNED_BOARD_TAB_KEY]: pinnedId } = await chrome.storage.session.get(PINNED_BOARD_TAB_KEY);
+    if (pinnedId === tabId) {
+      await chrome.storage.session.remove(PINNED_BOARD_TAB_KEY);
+      dbg("board-target", "invalidated (capture board tab closed)");
     }
-  } catch { /* tab closed/navigated before lookup */ }
+  } catch { /* storage unavailable */ }
 });
 
 async function getOpenThoughtFlowTabs() {
@@ -111,16 +116,12 @@ async function getOpenThoughtFlowTabs() {
 async function findThoughtFlowTab() {
   const tabs = await getOpenThoughtFlowTabs();
   if (!tabs.length) return null;
-  let pinnedId, preferredId;
+  let pinnedId;
   try {
-    const state = await chrome.storage.session.get([PINNED_BOARD_TAB_KEY, PREFERRED_BOARD_TAB_KEY]);
-    pinnedId = state[PINNED_BOARD_TAB_KEY];
-    preferredId = state[PREFERRED_BOARD_TAB_KEY];
+    pinnedId = (await chrome.storage.session.get(PINNED_BOARD_TAB_KEY))[PINNED_BOARD_TAB_KEY];
   } catch { /* use best fallback */ }
   const pinned = tabs.find((tab) => tab.id === pinnedId);
   if (pinned) return pinned;
-  const preferred = tabs.find((tab) => tab.id === preferredId);
-  if (preferred) return preferred;
   // Default to production when both are open and no board has been selected.
   // Unlike localhost, the hosted site is the user's published destination.
   const hosted = tabs.find((tab) => tab.url.startsWith("https://snadiok4923a.github.io/"));
@@ -266,6 +267,61 @@ async function ensureAICapture(tab) {
   }
 }
 
+// ---- Event-driven activation ------------------------------------------------
+// Turning Chat Capture ON in the website does not wait for polling, a
+// heartbeat, or a 2.5 s tick: the bridge forwards one message here, the
+// service worker (woken by that message) makes the chosen board the ONLY
+// destination, repairs/initialize every already-open AI tab, and tells each
+// one "capture is live" immediately. The AI engine in turn answers a ready
+// ping, so the website only shows Connected when the pipeline is real.
+async function broadcastSession(active) {
+  let tabs = [];
+  try {
+    tabs = (await chrome.tabs.query({})) || [];
+  } catch {
+    return [];
+  }
+  const results = [];
+  await Promise.all(tabs.map(async (tab) => {
+    if (typeof tab.id !== "number" || !captureFilesForUrl(tab.url)) return;
+    const ensured = await ensureAICapture(tab);
+    let ack = null;
+    try {
+      ack = await chrome.tabs.sendMessage(tab.id, { type: "TF_CAPTURE_SESSION", active: !!active });
+    } catch {
+      /* document mid-navigation — the manifest script covers the next load */
+    }
+    results.push({ tabId: tab.id, ready: !!ensured.ready && !!ack, platform: ack?.platform || "unknown" });
+  }));
+  return results;
+}
+
+async function armCapture(senderTabId, active) {
+  if (!active) {
+    await chrome.storage.session.remove(PINNED_BOARD_TAB_KEY);
+    await chrome.storage.session.set({ [ARMED_AT_KEY]: null });
+    const aiTabs = await broadcastSession(false);
+    dbg("capture-disarmed", "live capture OFF — no destination");
+    return { ok: true, active: false, aiTabs };
+  }
+  if (typeof senderTabId !== "number") return { ok: false, reason: "no-board-tab" };
+  // One switch is enough for the user: enabling capture in the website also
+  // clears the extension's master switch, so "ON" can never be a false claim.
+  try {
+    const settings = await TFApi.getSettings();
+    if (!settings.captureEnabled) await TFApi.setSettings({ captureEnabled: true });
+  } catch {
+    /* stored settings unavailable: the website gate still applies */
+  }
+  await chrome.storage.session.set({
+    [PINNED_BOARD_TAB_KEY]: senderTabId,
+    [ARMED_AT_KEY]: Date.now(),
+  });
+  const aiTabs = await broadcastSession(true);
+  dbg("capture-armed", `${aiTabs.filter((t) => t.ready).length}/${aiTabs.length} AI tabs ready`);
+  return { ok: true, active: true, tabId: senderTabId, aiTabs };
+}
+
 // The manifest normally installs scripts on navigation, but an already-open
 // chat can survive an extension reload. Repair it without requiring a reload.
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
@@ -334,6 +390,16 @@ async function diagnose() {
 // ---- Messaging ---------------------------------------------------------------
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== "string") return;
+
+  if (msg.type === "TF_ARM_CAPTURE") {
+    // Sent by the ThoughtFlow bridge when the panel is turned ON/OFF. Uses
+    // sender.tab.id, never a client-supplied id, so routing cannot be spoofed
+    // or pointed at a background tab that merely received focus.
+    armCapture(sender?.tab?.id, msg.active !== false)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, reason: error?.message || "arm-failed" }));
+    return true;
+  }
 
   if (msg.type === "TF_TRY_SEND") {
     // Incoming live Q+A always goes to the selected ThoughtFlow board.
@@ -477,7 +543,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "TF_SET_SETTINGS") {
-    TFApi.setSettings(msg.patch || {}).then(() => TFApi.getSettings().then(sendResponse));
+    (async () => {
+      await TFApi.setSettings(msg.patch || {});
+      const next = await TFApi.getSettings();
+      // Mirror the extension master switch to the AI engines immediately.
+      if (Object.prototype.hasOwnProperty.call(msg.patch || {}, "captureEnabled")) {
+        let pinnedId;
+        try {
+          pinnedId = (await chrome.storage.session.get(PINNED_BOARD_TAB_KEY))[PINNED_BOARD_TAB_KEY];
+        } catch { /* no session yet */ }
+        if (!next.captureEnabled) await broadcastSession(false);
+        else if (typeof pinnedId === "number") await broadcastSession(true);
+      }
+      sendResponse(next);
+    })().catch((error) => sendResponse({ captureEnabled: true, error: error?.message }));
     return true;
   }
 });
@@ -521,6 +600,20 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
 });
 
-// Service worker startup / wake.
+// Service worker startup / wake: drop a destination that no longer exists so a
+// stale pin can never swallow a capture after a browser restart.
+(async () => {
+  try {
+    const { [PINNED_BOARD_TAB_KEY]: pinnedId } = await chrome.storage.session.get(PINNED_BOARD_TAB_KEY);
+    if (typeof pinnedId === "number") {
+      const open = await getOpenThoughtFlowTabs();
+      if (!open.some((tab) => tab.id === pinnedId)) {
+        await chrome.storage.session.remove(PINNED_BOARD_TAB_KEY);
+        dbg("board-target", "stale pin removed on worker start");
+      }
+    }
+  } catch { /* session storage unavailable before first wake */ }
+})();
+
 dbg("background", "service worker started");
 heartbeat();

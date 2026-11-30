@@ -64,6 +64,31 @@ const hasDirectBridge = () =>
 // Never depend on the legacy server when the direct extension bridge exists.
 const syncCaptureSession = (patch) => hasDirectBridge() ? Promise.resolve(null) : putCaptureSession(patch);
 
+// Turn the capture session ON/OFF in one round trip: website → bridge →
+// background → (already-open AI tabs initialized) → acknowledgement. Sending
+// this message also wakes a suspended MV3 worker, so there is no heartbeat or
+// poll interval to wait for before the first question can be captured.
+const requestCaptureArm = (active, timeoutMs = 1500) => {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  const requestId = `arm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return new Promise((resolve) => {
+    const receive = (event) => {
+      if (event.source !== window) return;
+      const data = event.data;
+      if (!data || data.source !== 'thoughtflow-capture-armed' || data.requestId !== requestId) return;
+      clearTimeout(timer);
+      window.removeEventListener('message', receive);
+      resolve(data.result || null);
+    };
+    const timer = setTimeout(() => {
+      window.removeEventListener('message', receive);
+      resolve(null);
+    }, timeoutMs);
+    window.addEventListener('message', receive);
+    window.postMessage({ source: 'thoughtflow-capture-arm', active: !!active, requestId }, '*');
+  });
+};
+
 // The fallback key is short and hashes the FULL answer, not just its first 80 characters.
 const directCaptureKey = (payload, question, answer) => {
   if (typeof payload.fingerprint === "string" && payload.fingerprint) return `direct-${payload.fingerprint}`;
@@ -1523,6 +1548,9 @@ export default function ThoughtFlowApp() {
 
       if (data.source === 'thoughtflow-bridge-ready') {
         updateAiCapture({ connected: true });
+        // bfcache restore / reinjected bridge: re-arm the board the panel
+        // still has enabled so the destination is never silently lost.
+        if (aiCaptureStateRef.current.enabled) void requestCaptureArm(true);
         return;
       }
 
@@ -1779,6 +1807,18 @@ export default function ThoughtFlowApp() {
         message: '',
       });
       aiParentWriteTsRef.current = Date.now();
+      // Arm the extension now: this wakes the worker, pins this board as the
+      // only destination and initializes already-open AI tabs. No polling and
+      // no reload of either side is required before the first question.
+      const armed = await requestCaptureArm(true);
+      if (armed && armed.ok === false) {
+        updateAiCapture({
+          connected: false,
+          message: 'Update the capture extension to finish connecting.',
+        });
+      } else if (armed && armed.ok) {
+        updateAiCapture({ connected: true });
+      }
       try {
         await syncCaptureSession({
           enabled: true,
@@ -1792,6 +1832,9 @@ export default function ThoughtFlowApp() {
     } else {
       // OFF: stop capturing immediately; created nodes remain untouched.
       updateAiCapture({ enabled: false });
+      // Disarm synchronously so capture stops in the AI tabs (and the board
+      // destination is invalidated) without waiting for any poll.
+      void requestCaptureArm(false);
       try {
         await syncCaptureSession({ enabled: false });
       } catch {

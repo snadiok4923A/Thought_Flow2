@@ -24,6 +24,64 @@ document.documentElement.setAttribute("data-thoughtflow-bridge", "ready");
 document.documentElement.setAttribute("data-thoughtflow-bridge-probe", "1");
 window.postMessage({ source: "thoughtflow-bridge-ready" }, "*");
 
+// ---- Session arming (no chat content is exchanged) --------------------------
+// The website tells the extension the moment Chat Capture turns ON or OFF, so
+// the service worker wakes immediately, pins THIS tab as the only destination
+// and initializes every already-open AI tab. One round trip — no polling, no
+// heartbeat wait, no stale session adoption.
+window.addEventListener("message", (event) => {
+  if (event.source !== window) return;
+  const data = event.data;
+  if (!data || data.source !== "thoughtflow-capture-arm") return;
+  const requestId = data.requestId || `arm-${Date.now()}`;
+  const reply = (result) => {
+    try {
+      window.postMessage({ source: "thoughtflow-capture-armed", requestId, result }, "*");
+    } catch {
+      /* page is navigating away */
+    }
+  };
+  let alive = false;
+  try {
+    alive = !!chrome.runtime.id;
+  } catch {
+    /* invalidated extension context */
+  }
+  if (!alive) {
+    reply({ ok: false, reason: "extension-unavailable" });
+    return;
+  }
+  try {
+    chrome.runtime.sendMessage(
+      { type: "TF_ARM_CAPTURE", active: data.active !== false },
+      (result) => reply(result || { ok: false, reason: "no-response" })
+    );
+  } catch {
+    reply({ ok: false, reason: "extension-unavailable" });
+  }
+});
+
+// Reload/close/navigate disables the destination so a stale board can never
+// receive a capture meant for the panel that just went away.
+window.addEventListener("pagehide", () => {
+  try {
+    if (chrome.runtime.id) chrome.runtime.sendMessage({ type: "TF_ARM_CAPTURE", active: false });
+  } catch {
+    /* extension gone */
+  }
+});
+
+// bfcache restore: this listener is alive again, so let the app re-arm the
+// session it still has enabled.
+window.addEventListener("pageshow", (event) => {
+  if (!event || !event.persisted) return;
+  try {
+    window.postMessage({ source: "thoughtflow-bridge-ready" }, "*");
+  } catch {
+    /* ignore */
+  }
+});
+
 // Setup-only liveness check; no chat data or permissions are exchanged.
 window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== window.location.origin) return;
