@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   ArrowRight,
@@ -9,6 +9,9 @@ import {
   Minimize2,
 } from "lucide-react";
 import { getCaptureConfig, saveCaptureConfig } from "../utils/aiCapture";
+import { getCaptureBridgeInfo, needsExtensionUpdate } from "../utils/extensionSetup";
+import ExtensionUpdateDialog from "./ExtensionUpdateDialog";
+import extensionManifest from "../../chrome-extension/manifest.json";
 
 const BUBBLE_SIZE = 48;
 const EDGE_MARGIN = 8;
@@ -75,6 +78,37 @@ export default function AiCapturePanel({
   onUseSelected,
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pendingUpdate, setPendingUpdate] = useState(null);
+  const updateCheckRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const handleToggle = async () => {
+    if (enabled) {
+      onToggle?.(false);
+      return;
+    }
+    if (updateCheckRef.current || pendingUpdate) return;
+    updateCheckRef.current = true;
+    try {
+      const info = await getCaptureBridgeInfo();
+      if (!mountedRef.current) return;
+      if (info.connected && needsExtensionUpdate(info.version, extensionManifest.version)) {
+        setPendingUpdate({ installedVersion: info.version });
+      } else {
+        // The parent still owns the first-install popup and capture activation.
+        onToggle?.(true);
+      }
+    } finally { updateCheckRef.current = false; }
+  };
+
+  const continueAfterUpdate = useCallback(() => {
+    setPendingUpdate(null);
+    if (!enabled) onToggle?.(true);
+  }, [enabled, onToggle]);
   const [isMinimized, setIsMinimized] = useState(false);
   const [storedPos] = useState(() => readStoredPos());
   const [pos, setPos] = useState(() => storedPos ?? defaultPos());
@@ -232,7 +266,7 @@ export default function AiCapturePanel({
               </button>
               <button
                 type="button"
-                onClick={() => onToggle?.(!enabled)}
+                onClick={handleToggle}
                 aria-label={enabled ? "Turn AI Capture off" : "Turn AI Capture on"}
                 aria-pressed={enabled}
                 className={`min-w-[35px] rounded-md border px-1.5 py-1 text-[10px] font-bold leading-none transition-colors ${
@@ -383,6 +417,10 @@ export default function AiCapturePanel({
           )}
         </div>
       </div>
+      {pendingUpdate && (
+        <ExtensionUpdateDialog installedVersion={pendingUpdate.installedVersion}
+          latestVersion={extensionManifest.version} onContinue={continueAfterUpdate} />
+      )}
     </div>
   );
 }

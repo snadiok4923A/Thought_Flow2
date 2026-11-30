@@ -89,7 +89,8 @@ window.addEventListener("message", (event) => {
   if (data?.source !== "thoughtflow-setup-ping" || typeof data.nonce !== "string") return;
   try {
     if (!chrome.runtime.id) return; // extension disabled/uninstalled
-    window.postMessage({ source: "thoughtflow-setup-pong", nonce: data.nonce }, window.location.origin);
+    const version = chrome.runtime.getManifest?.()?.version || null;
+    window.postMessage({ source: "thoughtflow-setup-pong", nonce: data.nonce, version }, window.location.origin);
   } catch {
     /* invalidated extension context */
   }

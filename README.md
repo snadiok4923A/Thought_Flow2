@@ -49,3 +49,9 @@ Click the existing AI Chat Capture ON button after selecting a mind-map node. If
 `npm run dev` and `npm run build` generate `public/thoughtflow-capture.zip` automatically (the ZIP is not committed). It contains the direct-capture extension only, excludes tests, and uses blank legacy hosted API credentials. The existing hosted packaging command is unchanged. No store account or extra npm dependencies are needed.
 
 Focused checks: `node --test tests/extension-setup.test.mjs`, `node chrome-extension/test/reload-repairs-ai-tabs.mjs`.
+
+### Updating AI Chat Capture
+
+Turning Chat Capture ON checks the installed extension against the manifest version in the deployed website. Older or legacy unversioned extensions see an optional update notice. Update Now downloads the latest ZIP. Extract and replace the contents of the existing unpacked extension folder, then click Reload in the browser's extensions page. Maybe Later continues if the extension is connected; older versions may not support newer capture features. No automatic filesystem replacement is possible from the website.
+
+For every extension release, increment chrome-extension/manifest.json and deploy the website normally. The website and downloadable package use the same manifest version.
