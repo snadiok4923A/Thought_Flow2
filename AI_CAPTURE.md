@@ -1,4 +1,51 @@
-## Instant activation, automatic board routing — Extension v1.3.0
+## v1.3.1 — capture silently disarmed by an unrelated ThoughtFlow tab
+
+**Symptom reported:** capture ON, ChatGPT and Gemini conversations produce no
+nodes, while the panel still shows ON / Connected.
+
+**Root cause (reproduced in a real browser, not inferred):** every ThoughtFlow
+tab runs `content/thoughtflow-bridge.js`, which sends
+`TF_ARM_CAPTURE { active:false }` from its `pagehide` handler. The background's
+`armCapture(false)` cleared the pinned destination and pushed
+`TF_CAPTURE_SESSION { active:false }` to **every** AI engine, without checking
+which tab sent the message. So closing a second board, reloading the board, a
+route change, or any other ThoughtFlow tab going away stopped capture globally.
+Once an engine had been told to stop, `tick()` returned early forever and the
+app still displayed ON + Connected — a false ready state that no later question
+could recover from. The log line was `capture-disarmed: live capture OFF — no
+destination` with no user action behind it.
+
+**Fix:** `TF_ARM_CAPTURE { active:false }` now only disarms when it comes from
+the board that owns capture (the pinned destination), or when no owning board is
+open any more. A message from any other ThoughtFlow tab is acknowledged as
+`{ ok:true, active:true, ignored:true }` and logged as
+`capture-disarm-ignored`; engines and destination stay untouched. Closing the
+own board still invalidates the destination immediately (`tabs.onRemoved`), and
+turning capture OFF on the owning board still stops every engine.
+
+The arm acknowledgement now also carries `captureReady` (did any open AI tab
+actually confirm the live session). The panel uses it to avoid implying the AI
+side is live when it is not, instead of silently claiming success.
+
+**Real-browser regression (new):**
+
+```bash
+node chrome-extension/test/arm-disarm-scope.mjs          # disarm scoping (fast)
+node chrome-extension/test/e2e/run-e2e-app.mjs          # real Chrome + real app + real extension
+node chrome-extension/test/e2e/run-e2e.mjs              # same pipeline, protocol-level page
+```
+
+The e2e scripts load the unpacked extension through the CDP `Extensions`
+domain (Chrome 137+ ignores `--load-extension`), serve the real built app from
+`dist/` at its published origin, and serve ChatGPT/Gemini DOM shapes at their
+real hostnames through `--host-resolver-rules` plus a local HTTPS server. They
+verify, with the app's own React handler and node creation: an AI tab that was
+open **before** the extension was installed, the first question and its full
+answer, a conversation-id change during streaming, consecutive conversations,
+a new Gemini tab opened after arming, an unrelated board tab closing, and OFF
+stopping capture. `.mjs` DOM simulators cannot cover this layer; these can.
+
+# Instant activation, automatic board routing — Extension v1.3.0
 
 Turning **AI Chat Capture ON** is now a single event-driven round trip. Nothing
 waits for a heartbeat, a poll interval, or a page refresh.

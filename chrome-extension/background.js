@@ -298,6 +298,22 @@ async function broadcastSession(active) {
 
 async function armCapture(senderTabId, active) {
   if (!active) {
+    // pagehide fires in EVERY ThoughtFlow tab (closing a second board, a reload,
+    // the install/setup tab, an SPA route change). Only the board that actually
+    // owns capture may disarm it — otherwise an unrelated tab going away used to
+    // kill capture on all AI tabs while the panel still showed ON/Connected.
+    let pinnedId;
+    try {
+      pinnedId = (await chrome.storage.session.get(PINNED_BOARD_TAB_KEY))[PINNED_BOARD_TAB_KEY];
+    } catch { /* session storage unavailable */ }
+    if (typeof pinnedId === "number" && typeof senderTabId === "number" &&
+        senderTabId !== pinnedId) {
+      const open = await getOpenThoughtFlowTabs();
+      if (open.some((tab) => tab.id === pinnedId)) {
+        dbg("capture-disarm-ignored", "another ThoughtFlow tab went away");
+        return { ok: true, active: true, ignored: true, tabId: pinnedId };
+      }
+    }
     await chrome.storage.session.remove(PINNED_BOARD_TAB_KEY);
     await chrome.storage.session.set({ [ARMED_AT_KEY]: null });
     const aiTabs = await broadcastSession(false);
@@ -319,7 +335,15 @@ async function armCapture(senderTabId, active) {
   });
   const aiTabs = await broadcastSession(true);
   dbg("capture-armed", `${aiTabs.filter((t) => t.ready).length}/${aiTabs.length} AI tabs ready`);
-  return { ok: true, active: true, tabId: senderTabId, aiTabs };
+  // Readiness is reported so the website never claims a working pipeline when
+  // the open AI tab did not actually acknowledge the live session.
+  return {
+    ok: true,
+    active: true,
+    tabId: senderTabId,
+    aiTabs,
+    captureReady: aiTabs.some((tab) => tab.ready),
+  };
 }
 
 // The manifest normally installs scripts on navigation, but an already-open

@@ -1818,6 +1818,15 @@ export default function ThoughtFlowApp() {
         });
       } else if (armed && armed.ok) {
         updateAiCapture({ connected: true });
+        // Never imply the AI side is live when it did not confirm the session.
+        const aiTabs = Array.isArray(armed.aiTabs) ? armed.aiTabs : [];
+        if (!armed.captureReady) {
+          updateAiCapture({
+            message: aiTabs.length
+              ? 'Capture is ON, but the open AI chat did not confirm. Reopen that chat tab.'
+              : 'Capture is ON. Open ChatGPT or Gemini to start recording answers.',
+          });
+        }
       }
       try {
         await syncCaptureSession({
