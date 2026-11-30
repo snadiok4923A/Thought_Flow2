@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, Puzzle, X, Copy } from "lucide-react";
-import { probeCaptureBridge } from "../utils/extensionSetup";
+import { probeCaptureBridge, extensionDownloadUrl } from "../utils/extensionSetup";
+import extensionManifest from "../../chrome-extension/manifest.json";
 
 const getBrowser = () => {
   const ua = navigator.userAgent;
@@ -89,7 +90,7 @@ export default function ExtensionSetupDialog({ onCancel, onConnected }) {
           <button type="button" aria-label="Close setup" onClick={onCancel} className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"><X size={18} /></button>
         </div>
         {!browser.supported && <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-300">Use a desktop Chromium browser such as Chrome or Edge for unpacked installation.</p>}
-        <a href={import.meta.env.BASE_URL + "thoughtflow-capture.zip"} download="thoughtflow-capture.zip" className="flex items-center justify-center gap-2 rounded-lg bg-purple-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-purple-500">
+        <a href={extensionDownloadUrl(import.meta.env.BASE_URL, extensionManifest.version)} download="thoughtflow-capture.zip" className="flex items-center justify-center gap-2 rounded-lg bg-purple-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-purple-500">
           <Download size={16} /> Download Extension
         </a>
         <div className="space-y-2 border-t border-white/10 pt-3 text-xs leading-relaxed text-zinc-300">
