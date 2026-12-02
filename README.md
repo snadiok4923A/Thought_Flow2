@@ -55,3 +55,9 @@ Focused checks: `node --test tests/extension-setup.test.mjs`, `node chrome-exten
 Turning Chat Capture ON checks the installed extension against the manifest version in the deployed website. Older or legacy unversioned extensions see an optional update notice. Update Now downloads the latest ZIP. Extract and replace the contents of the existing unpacked extension folder, then click Reload in the browser's extensions page. Maybe Later continues if the extension is connected; older versions may not support newer capture features. No automatic filesystem replacement is possible from the website.
 
 For every extension release, increment chrome-extension/manifest.json and deploy the website normally. The website and downloadable package use the same manifest version.
+
+## Merge notes and saved mind maps
+
+Select a destination node, click **Merge** beside the theme switch, confirm the destination, and choose Existing Note or Saved Mind Map. Pick a branch (or an exported ThoughtFlow JSON file), choose Right or Below, then click Merge Now. Existing branches are moved, not copied, with their entire subtree intact. Saved files are attached as independent copies with fresh node IDs. Unrelated nodes keep their positions; the incoming branch is translated as a unit. Undo/Redo supports the merge. Root moves and circular connections are rejected. Current exports contain the tree, not the separate Imported Files workspace list or collapsed-node state.
+
+Regression: `node --test tests/merge-mind-map.test.mjs`.

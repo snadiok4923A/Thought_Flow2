@@ -41,6 +41,8 @@ import FilePreviewModal from './components/FilePreviewModal';
 import MindMapNode from './components/MindMapNode';
 import AiCapturePanel from './components/AiCapturePanel';
 import ExtensionSetupDialog from './components/ExtensionSetupDialog';
+import MergeControl from './components/MergeControl';
+import { mergeMindMap } from './utils/mergeMindMap';
 import { probeCaptureBridge } from './utils/extensionSetup';
 import {
   fetchCaptureSync,
@@ -1434,6 +1436,25 @@ export default function ThoughtFlowApp() {
       setActiveNode(updatedParent);
       setHasUnsavedChanges(true);
     }
+  };
+
+  // Merge is one atomic history operation. Only the moved/imported subtree
+  // changes coordinates; all existing node data and the rest of the board stay.
+  const handleMergeNotes = (options) => {
+    if (isReadMode) throw new Error('Exit Read Mode before merging notes.');
+    const current = treeDataRef.current;
+    if (!current) throw new Error('Open a mind map first.');
+    const result = mergeMindMap(current, { ...options, dimensions: dimensionsMapRef.current });
+    flushPendingTextEditHistory();
+    pushSnapshotToUndo(cloneMindMapState(current, collapsedNodeIds));
+    const nextCollapsed = new Set(collapsedNodeIds);
+    nextCollapsed.delete(options.destinationId);
+    treeDataRef.current = result.tree;
+    setTreeData(result.tree);
+    setCollapsedNodeIds(nextCollapsed);
+    setActiveNode(findNodeById(result.tree, options.destinationId));
+    setSelectedNodeIds(new Set());
+    setHasUnsavedChanges(true);
   };
 
   const handleAddThought = (e) => {
@@ -3302,6 +3323,8 @@ export default function ThoughtFlowApp() {
             )}
             <span>{isDarkMode ? 'Light' : 'Dark'}</span>
           </button>
+          <MergeControl tree={treeData} activeNode={activeNode} isDarkMode={isDarkMode}
+            disabled={isReadMode} onMerge={handleMergeNotes} />
         </div>
         
         {/* Top Right Controls: Read Mode Path Indicator, Re-center, Zoom Controls, Format, Select, Import & Export */}
