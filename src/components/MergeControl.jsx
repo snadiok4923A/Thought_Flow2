@@ -36,7 +36,9 @@ function MergePanel({ tree, destinationId, isDarkMode, anchorRef, onCancel, onMe
       const anchor = anchorRef.current;
       const panel = panelRef.current;
       if (!anchor || !panel) return;
-      const pos = topPanelPosition(anchor.getBoundingClientRect(), window.innerWidth);
+      const rect = anchor.getBoundingClientRect();
+      const headerBottom = anchor.closest("header")?.getBoundingClientRect().bottom ?? rect.bottom;
+      const pos = topPanelPosition({ left: rect.left, bottom: Math.max(rect.bottom, headerBottom) }, window.innerWidth);
       Object.assign(panel.style, {
         left: pos.left + "px", top: pos.top + "px", width: pos.width + "px",
         maxHeight: Math.max(100, window.innerHeight - pos.top - 12) + "px",
@@ -57,7 +59,7 @@ function MergePanel({ tree, destinationId, isDarkMode, anchorRef, onCancel, onMe
 
   useEffect(() => {
     const onKey = (event) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
       event.preventDefault();
       event.stopPropagation();
       onCancel();
@@ -67,6 +69,25 @@ function MergePanel({ tree, destinationId, isDarkMode, anchorRef, onCancel, onMe
   }, [onCancel]);
 
   useEffect(() => () => { readingRef.current++; }, []);
+
+  // Leave other toolbar actions available, but cancel a pending merge before
+  // they change the board (import, clear, undo, read mode, etc.).
+  useEffect(() => {
+    const onToolbarClick = (event) => {
+      const button = event.target?.closest?.("header button");
+      if (button && button !== anchorRef.current) onCancel();
+    };
+    const onDrop = (event) => {
+      if (event.dataTransfer?.types?.includes("Files") &&
+          !panelRef.current?.contains(event.target)) onCancel();
+    };
+    window.addEventListener("click", onToolbarClick, true);
+    window.addEventListener("drop", onDrop, true);
+    return () => {
+      window.removeEventListener("click", onToolbarClick, true);
+      window.removeEventListener("drop", onDrop, true);
+    };
+  }, [anchorRef, onCancel]);
 
   // Only during existing-branch selection, consume plain canvas card clicks
   // before React's normal drag/select handlers. This keeps the destination and
@@ -85,7 +106,8 @@ function MergePanel({ tree, destinationId, isDarkMode, anchorRef, onCancel, onMe
       event.stopPropagation();
       const result = chooseCanvasSource(id, choices);
       setError(result.error);
-      if (result.selected) setSourceId(result.selected.id);
+      setSourceId(result.selected?.id ?? null);
+      setDirection(null);
     };
     window.addEventListener("mousedown", stopDrag, true);
     window.addEventListener("click", select, true);
