@@ -435,13 +435,72 @@ export const ensureNodePositions = (node, originX = 650, originY = 260, defaultS
   };
 };
 
+// ---- Placement helpers ------------------------------------------------------
+// A new node must never cover an existing node, and existing nodes are never
+// moved to make room: only the NEW node's coordinates are chosen.
+const DEFAULT_NODE_SIZE = { width: 200, height: 56 };
+
+const collectOccupiedRects = (root, dimensions, skipIds) => {
+  const rects = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (!skipIds.has(node.id)) {
+      const dim = dimensions[node.id] || DEFAULT_NODE_SIZE;
+      rects.push({
+        x: typeof node.x === 'number' ? node.x : 650,
+        y: typeof node.y === 'number' ? node.y : 260,
+        w: dim.width || DEFAULT_NODE_SIZE.width,
+        h: dim.height || DEFAULT_NODE_SIZE.height
+      });
+    }
+    (node.rightChildren || []).forEach(walk);
+    (node.children || []).forEach(walk);
+  };
+  walk(root);
+  return rects;
+};
+
+const overlapsAnyRect = (rect, rects, pad = 12) => {
+  // Accept both {w,h} (occupied rects) and {width,height} (candidate box).
+  const w = rect.w ?? rect.width ?? DEFAULT_NODE_SIZE.width;
+  const h = rect.h ?? rect.height ?? DEFAULT_NODE_SIZE.height;
+  return rects.some((r) =>
+    rect.x < r.x + r.w + pad && rect.x + w + pad > r.x &&
+    rect.y < r.y + r.h + pad && rect.y + h + pad > r.y
+  );
+};
+
+// Keep the historical default slot, and only slide the NEW node outward when
+// that slot is already taken (alternating cross-axis steps, then push away).
+const findFreeSlot = (base, normDir, size, rects) => {
+  const horizontal = normDir === 'right' || normDir === 'left';
+  const sign = normDir === 'right' || normDir === 'down' ? 1 : -1;
+  const stepPrimary = (horizontal ? size.width : size.height) + 24;
+  const stepCross = (horizontal ? size.height : size.width) + 18;
+
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const ring = Math.ceil(attempt / 2);
+    const crossSign = attempt % 2 === 0 ? 1 : -1;
+    const push = Math.floor(ring / 4);
+    const x = base.x + (horizontal ? sign * push * stepPrimary : crossSign * ring * stepCross);
+    const y = base.y + (horizontal ? crossSign * ring * stepCross : sign * push * stepPrimary);
+    const candidate = { x: Math.round(x), y: Math.round(y) };
+    if (!overlapsAnyRect({ ...candidate, ...size }, rects)) return candidate;
+  }
+  return base;
+};
+
 // Helper to add a node in any logical direction ('right' | 'left' | 'up' | 'bottom'/'down')
-export const addNodeInDirection = (root, targetNodeId, direction = 'bottom', newText = '') => {
+// options.dimensions: { nodeId: { width, height } } — used only to keep the NEW
+// node clear of existing ones. Existing nodes are copied through untouched.
+export const addNodeInDirection = (root, targetNodeId, direction = 'bottom', newText = '', options = {}) => {
   if (!root) return { updatedTree: null, newNode: null };
   let createdNode = null;
   const normDir = (direction === 'right') ? 'right' :
                   (direction === 'left') ? 'left' :
                   (direction === 'up') ? 'up' : 'down';
+  const dimensions = options.dimensions || {};
+  const takenRects = collectOccupiedRects(root, dimensions, new Set([targetNodeId]));
 
   const insert = (node) => {
     if (node.id === targetNodeId) {
@@ -454,8 +513,12 @@ export const addNodeInDirection = (root, targetNodeId, direction = 'bottom', new
       if (normDir === 'right') {
         const existingRight = node.rightChildren || [];
         const count = existingRight.length;
-        newX = parentX + 180;
-        newY = parentY + ((count % 3) * 14 - 14);
+        const slot = findFreeSlot(
+          { x: parentX + 180, y: parentY + ((count % 3) * 14 - 14) },
+          'right', DEFAULT_NODE_SIZE, takenRects
+        );
+        newX = slot.x;
+        newY = slot.y;
         const newNode = {
           id: `${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           text: newText,
@@ -473,8 +536,12 @@ export const addNodeInDirection = (root, targetNodeId, direction = 'bottom', new
       } else if (normDir === 'left') {
         const existingRight = node.rightChildren || [];
         const count = existingRight.length;
-        newX = parentX - 180;
-        newY = parentY + ((count % 3) * 14 - 14);
+        const slot = findFreeSlot(
+          { x: parentX - 180, y: parentY + ((count % 3) * 14 - 14) },
+          'left', DEFAULT_NODE_SIZE, takenRects
+        );
+        newX = slot.x;
+        newY = slot.y;
         const newNode = {
           id: `${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           text: newText,
@@ -492,8 +559,12 @@ export const addNodeInDirection = (root, targetNodeId, direction = 'bottom', new
       } else if (normDir === 'up') {
         const existingBottom = node.children || [];
         const count = existingBottom.length;
-        newX = parentX + ((count % 3) * 16 - 16);
-        newY = parentY - 95;
+        const slot = findFreeSlot(
+          { x: parentX + ((count % 3) * 16 - 16), y: parentY - 95 },
+          'up', DEFAULT_NODE_SIZE, takenRects
+        );
+        newX = slot.x;
+        newY = slot.y;
         const newNode = {
           id: `${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           text: newText,
@@ -511,8 +582,12 @@ export const addNodeInDirection = (root, targetNodeId, direction = 'bottom', new
       } else {
         const existingBottom = node.children || [];
         const count = existingBottom.length;
-        newX = parentX + ((count % 3) * 16 - 16);
-        newY = parentY + 95;
+        const slot = findFreeSlot(
+          { x: parentX + ((count % 3) * 16 - 16), y: parentY + 95 },
+          'down', DEFAULT_NODE_SIZE, takenRects
+        );
+        newX = slot.x;
+        newY = slot.y;
         const newNode = {
           id: `${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
           text: newText,

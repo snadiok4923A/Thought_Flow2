@@ -22,6 +22,13 @@ import { hasTextContent } from '../utils/treeUtils';
  * We compare every value that can visually affect this component.
  * Child arrays themselves don't need deep comparison because their
  * length is enough for this component's UI.
+ *
+ * Callbacks are intentionally excluded from this comparison, which means a
+ * node that bails out keeps the handler instances from its last real render.
+ * Every callback passed in must therefore be identity-stable and must read the
+ * latest committed state from a ref instead of closing over tree state —
+ * `onCreateNodeInDirection` closing over `treeData` used to write a pre-drag
+ * tree back and revert manually positioned nodes.
  */
 const mindMapNodePropsAreEqual = (prev, next) => {
   // Primitive / state props

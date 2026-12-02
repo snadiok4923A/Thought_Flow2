@@ -89,6 +89,14 @@ const requestCaptureArm = (active, timeoutMs = 1500) => {
   });
 };
 
+// Latest committed mind-map tree, readable by the node callbacks that
+// MindMapNode may have kept from an earlier render (its memo comparator
+// deliberately ignores callback identity, so those callbacks must never close
+// over tree state). A ref is not used here because React's hooks lint forbids
+// mutating a ref that escapes into node callbacks; this holder is written only
+// after a commit and read at click time, so it is never ahead of the tree.
+let latestTreeForNodeCallbacks = null;
+
 // The fallback key is short and hashes the FULL answer, not just its first 80 characters.
 const directCaptureKey = (payload, question, answer) => {
   if (typeof payload.fingerprint === "string" && payload.fingerprint) return `direct-${payload.fingerprint}`;
@@ -674,6 +682,10 @@ export default function ThoughtFlowApp() {
 
   // Active Node Creation Direction State: 'bottom' (vertical child) | 'right' (horizontal sibling)
   const [activeCreationDirection, setActiveCreationDirection] = useState('bottom');
+  const activeCreationDirectionRef = useRef(activeCreationDirection);
+  useEffect(() => {
+    activeCreationDirectionRef.current = activeCreationDirection;
+  }, [activeCreationDirection]);
 
   // ---- AI Chat Auto Capture (Chrome extension → capture backend → this app) ----
   // Session shape mirrors the backend: { enabled, direction, rootNodeId, currentParentNodeId }
@@ -791,9 +803,9 @@ export default function ThoughtFlowApp() {
   
 
   const handleToggleCollapse = useCallback((nodeId) => {
-    if (!nodeId || !treeData) return;
+    if (!nodeId || !latestTreeForNodeCallbacks) return;
     flushPendingTextEditHistory();
-    pushSnapshotToUndo(cloneMindMapState(treeData, collapsedNodeIds));
+    pushSnapshotToUndo(cloneMindMapState(latestTreeForNodeCallbacks, collapsedNodeIds));
     setCollapsedNodeIds(prev => {
       const next = new Set(prev);
       if (next.has(nodeId)) {
@@ -804,7 +816,7 @@ export default function ThoughtFlowApp() {
       return next;
     });
     setHasUnsavedChanges(true);
-  }, [treeData, collapsedNodeIds, pushSnapshotToUndo, flushPendingTextEditHistory]);
+  }, [collapsedNodeIds, pushSnapshotToUndo, flushPendingTextEditHistory]);
 
   // Dynamic SVG Mind-Map Curved Connectors computation (respects collapsed branches)
   const allNodes = useMemo(() => getVisibleNodes(treeData, collapsedNodeIds), [treeData, collapsedNodeIds]);
@@ -819,6 +831,10 @@ export default function ThoughtFlowApp() {
 
   useEffect(() => {
     treeDataRef.current = treeData;
+  }, [treeData]);
+
+  useEffect(() => {
+    latestTreeForNodeCallbacks = treeData;
   }, [treeData]);
 
   // Helper to dynamically expand workspace padding when nodes approach boundaries (safely bounded)
@@ -911,7 +927,9 @@ export default function ThoughtFlowApp() {
     }
 
     flushPendingTextEditHistory();
-    dragStartSnapshotRef.current = cloneMindMapState(treeData, collapsedNodeIds);
+    // Snapshot the LATEST committed tree: this handler can run from a memoized
+    // node that has not re-rendered since another node was dragged.
+    dragStartSnapshotRef.current = cloneMindMapState(latestTreeForNodeCallbacks, collapsedNodeIds);
     setActiveNode(node);
 
     // Check if dragging as part of a multi-selected group
@@ -953,7 +971,7 @@ export default function ThoughtFlowApp() {
 
     setDraggingNodeId(node.id);
     setLiveDragOffset({ dx: 0, dy: 0 });
-  }, [treeData, collapsedNodeIds, allNodes, selectedNodeIds, isCustomSelectMode, zoomLevel, flushPendingTextEditHistory]);
+  }, [allNodes, collapsedNodeIds, selectedNodeIds, isCustomSelectMode, zoomLevel, flushPendingTextEditHistory]);
 
   // Global mousemove & mouseup listeners for real-time smooth node dragging and marquee box selection
   useEffect(() => {
@@ -1381,16 +1399,35 @@ export default function ThoughtFlowApp() {
     setHasUnsavedChanges(true);
   };
 
+  // Node creation always builds on the LATEST committed tree.
+  //
+  // MindMapNode's memo comparator deliberately ignores callback identity, so a
+  // parent that bails out of a re-render keeps the handler instance from its
+  // last render. While this handler closed over `treeData`, that instance held
+  // the tree from BEFORE a sibling was dragged, and creating another child
+  // wrote that stale tree back — reverting the user's manual coordinates.
+  // Reading treeDataRef (and committing to it synchronously, so rapid clicks
+  // cannot overwrite each other) makes the handler both stable and never stale.
+  // Deliberately a plain function (not useCallback): MindMapNode already ignores
+  // callback identity, so stability buys nothing here, while a memoized
+  // callback may not commit the latest tree to the ref synchronously.
   const handleCreateNodeInDirection = (targetNode, direction, customText = '') => {
-    if (!targetNode || !treeData) return;
+    const latestTree = latestTreeForNodeCallbacks;
+    if (!targetNode || !latestTree) return;
     flushPendingTextEditHistory();
-    const targetDir = direction || activeCreationDirection || 'bottom';
+    const targetDir = direction || activeCreationDirectionRef.current || 'bottom';
     setActiveCreationDirection(targetDir);
 
-    const { updatedTree, newNode } = addNodeInDirection(treeData, targetNode.id, targetDir, customText);
+    const { updatedTree, newNode } = addNodeInDirection(
+      latestTree,
+      targetNode.id,
+      targetDir,
+      customText,
+      { dimensions: dimensionsMapRef.current }
+    );
 
     if (updatedTree && newNode) {
-      pushSnapshotToUndo(cloneMindMapState(treeData, collapsedNodeIds));
+      pushSnapshotToUndo(cloneMindMapState(latestTree, collapsedNodeIds));
       setTreeData(updatedTree);
       // Keep the parent node selected (never switch selection to the newly created child)
       const updatedParent = findNodeById(updatedTree, targetNode.id) || targetNode;
@@ -2004,23 +2041,26 @@ export default function ThoughtFlowApp() {
   };
 
   const executeDeleteNode = useCallback((nodeId) => {
-    if (!nodeId || !treeData || nodeId === treeData.id) return;
+    // Deleting from a stale tree would also resurrect old coordinates.
+    const latestTree = latestTreeForNodeCallbacks;
+    if (!nodeId || !latestTree || nodeId === latestTree.id) return;
     flushPendingTextEditHistory();
-    pushSnapshotToUndo(cloneMindMapState(treeData, collapsedNodeIds));
-    const updatedTree = deleteNodeFromTree(treeData, nodeId);
+    pushSnapshotToUndo(cloneMindMapState(latestTree, collapsedNodeIds));
+    const updatedTree = deleteNodeFromTree(latestTree, nodeId);
     setTreeData(updatedTree);
     if (activeNode?.id === nodeId) {
       setActiveNode(updatedTree);
     }
     setHasUnsavedChanges(true);
     setNodeToDelete(null);
-  }, [treeData, collapsedNodeIds, activeNode, pushSnapshotToUndo, flushPendingTextEditHistory, setTreeData, setActiveNode, setHasUnsavedChanges, setNodeToDelete]);
+  }, [activeNode, collapsedNodeIds, pushSnapshotToUndo, flushPendingTextEditHistory, setTreeData, setActiveNode, setHasUnsavedChanges, setNodeToDelete]);
 
   const handleDeleteNode = useCallback((nodeId) => {
     if (isReadMode) return;
-    if (!nodeId || !treeData || nodeId === treeData.id) return;
+    const latestTree = latestTreeForNodeCallbacks;
+    if (!nodeId || !latestTree || nodeId === latestTree.id) return;
     executeDeleteNode(nodeId);
-  }, [isReadMode, treeData, executeDeleteNode]);
+  }, [isReadMode, executeDeleteNode]);
 
   const handleNodeClick = (node, e) => {
     if (!node) return;
