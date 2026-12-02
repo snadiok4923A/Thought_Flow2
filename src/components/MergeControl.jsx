@@ -1,16 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { GitMerge, ArrowRight, ArrowDown, GitBranch, FolderOpen, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { GitMerge, ArrowRight, ArrowDown, GitBranch, FolderOpen, X, MousePointer } from "lucide-react";
 import { listMergeSources, readSavedMindMap } from "../utils/mergeMindMap";
+import { canvasNodeId, chooseCanvasSource, topPanelPosition } from "../utils/mergeCanvasSelection";
 
-function MergeDialog({ tree, destinationId, isDarkMode, onCancel, onMerge }) {
-  const dialogRef = useRef(null);
+function MergePanel({ tree, destinationId, isDarkMode, anchorRef, onCancel, onMerge }) {
+  const panelRef = useRef(null);
   const [step, setStep] = useState("confirm");
   const [sourceType, setSourceType] = useState(null);
   const [sourceId, setSourceId] = useState(null);
   const [importedTree, setImportedTree] = useState(null);
   const [fileName, setFileName] = useState("");
-  const [query, setQuery] = useState("");
-  const [direction, setDirection] = useState("right");
+  const [direction, setDirection] = useState(null);
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
   const readingRef = useRef(0);
@@ -24,31 +25,90 @@ function MergeDialog({ tree, destinationId, isDarkMode, onCancel, onMerge }) {
     }
     return null;
   }, [tree, destinationId]);
-  const choices = useMemo(() => listMergeSources(tree, destinationId), [tree, destinationId]);
+  const picking = step === "source" && sourceType === "existing";
+  const choices = useMemo(() => picking ? listMergeSources(tree, destinationId) : [], [tree, destinationId, picking]);
   const selected = choices.find((item) => item.id === sourceId);
-  const filtered = choices.filter((item) => item.path.toLowerCase().includes(query.trim().toLowerCase()));
+
+  // Portal avoids the header's backdrop-filter stacking context and light-theme
+  // button overrides. The panel stays anchored under the top Merge button.
+  useLayoutEffect(() => {
+    const reposition = () => {
+      const anchor = anchorRef.current;
+      const panel = panelRef.current;
+      if (!anchor || !panel) return;
+      const pos = topPanelPosition(anchor.getBoundingClientRect(), window.innerWidth);
+      Object.assign(panel.style, {
+        left: pos.left + "px", top: pos.top + "px", width: pos.width + "px",
+        maxHeight: Math.max(100, window.innerHeight - pos.top - 12) + "px",
+      });
+    };
+    reposition();
+    window.addEventListener("resize", reposition);
+    window.addEventListener("scroll", reposition, true);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(reposition) : null;
+    const header = anchorRef.current?.closest("header");
+    if (header) observer?.observe(header);
+    return () => {
+      window.removeEventListener("resize", reposition);
+      window.removeEventListener("scroll", reposition, true);
+      observer?.disconnect();
+    };
+  }, [anchorRef]);
 
   useEffect(() => {
-    const element = dialogRef.current;
-    if (element && !element.open) element.showModal();
-    return () => {
-      if (element?.open) element.close();
-      readingRef.current++;
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
     };
-  }, []);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onCancel]);
+
+  useEffect(() => () => { readingRef.current++; }, []);
+
+  // Only during existing-branch selection, consume plain canvas card clicks
+  // before React's normal drag/select handlers. This keeps the destination and
+  // AI Capture parent intact; panning, zoom and node collapse remain available.
+  useEffect(() => {
+    if (!picking) return;
+    const stopDrag = (event) => {
+      if (event.button !== 0 || canvasNodeId(event.target) === null) return;
+      event.stopPropagation();
+    };
+    const select = (event) => {
+      if (event.button !== 0) return;
+      const id = canvasNodeId(event.target);
+      if (id === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const result = chooseCanvasSource(id, choices);
+      setError(result.error);
+      if (result.selected) setSourceId(result.selected.id);
+    };
+    window.addEventListener("mousedown", stopDrag, true);
+    window.addEventListener("click", select, true);
+    return () => {
+      window.removeEventListener("mousedown", stopDrag, true);
+      window.removeEventListener("click", select, true);
+    };
+  }, [picking, choices]);
 
   const surface = isDarkMode ? "border-zinc-700 bg-zinc-900 text-zinc-100" : "border-zinc-200 bg-white text-zinc-900";
   const muted = isDarkMode ? "text-zinc-400" : "text-zinc-600";
   const option = isDarkMode ? "border-zinc-700 bg-zinc-950/50 hover:border-purple-500" : "border-zinc-200 bg-zinc-50 hover:border-purple-500";
-  const secondary = "rounded-lg border px-3 py-2 text-xs font-medium transition-colors " + option;
-  const primary = "rounded-lg bg-purple-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-purple-500 disabled:cursor-not-allowed disabled:opacity-50";
+  const secondary = "rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors " + option;
+  const primary = "rounded-lg bg-purple-600 px-3 py-2 text-xs font-semibold text-white hover:bg-purple-500 disabled:cursor-not-allowed disabled:opacity-50";
 
   const choose = (type) => {
+    readingRef.current++;
+    setReading(false);
     setSourceType(type);
     setSourceId(null);
     setImportedTree(null);
     setFileName("");
-    setQuery("");
+    setDirection(null);
     setError("");
     setStep("source");
   };
@@ -71,15 +131,15 @@ function MergeDialog({ tree, destinationId, isDarkMode, onCancel, onMerge }) {
   };
   const back = () => {
     setError("");
-    if (step === "direction") setStep("source");
-    else if (step === "source") {
+    if (step === "source") {
       readingRef.current++;
       setReading(false);
       setStep("type");
     } else if (step === "type") setStep("confirm");
   };
+  const ready = !!destination && !!direction && (sourceType === "existing" ? !!selected : !!importedTree && !reading);
   const submit = () => {
-    if (committedRef.current || !destination || (sourceType === "existing" ? !selected : !importedTree)) return;
+    if (!ready || committedRef.current) return;
     committedRef.current = true;
     try {
       onMerge({
@@ -94,100 +154,105 @@ function MergeDialog({ tree, destinationId, isDarkMode, onCancel, onMerge }) {
     }
   };
 
-  return (
-    <dialog ref={dialogRef} aria-labelledby="tf-merge-title"
-      onCancel={(event) => { event.preventDefault(); onCancel(); }}
-      onKeyDown={(event) => event.stopPropagation()}
-      className={"fixed inset-0 m-auto w-[430px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] overflow-y-auto rounded-2xl border p-0 shadow-2xl backdrop:bg-black/65 backdrop:backdrop-blur-sm " + surface}>
-      <div className="space-y-4 p-5">
-        <div className="flex items-center gap-3">
-          <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 p-2.5 text-purple-500"><GitMerge size={20} /></div>
-          <div className="min-w-0 flex-1">
-            <h2 id="tf-merge-title" className="text-base font-semibold">Merge Notes</h2>
-            <p className={"text-xs " + muted}>Connect an entire branch or saved mind map.</p>
-          </div>
-          <button type="button" aria-label="Cancel merge" onClick={onCancel} className={"rounded-lg p-1.5 " + muted}><X size={19} /></button>
+  // Scoped, temporary outlines on the actual canvas cards. CSS.escape prevents
+  // imported/custom node IDs from breaking the selector. No tree state changes.
+  const nodeSelector = (id) => '.mind-map-node[data-node-id="' + CSS.escape(String(id)) + '"] > div:first-child';
+  const outline = destination ? nodeSelector(destinationId) + "{outline:2px solid #a855f7;outline-offset:4px}" : "";
+  const sourceOutline = selected ? nodeSelector(selected.id) + "{outline:2px solid #22c55e;outline-offset:4px}" : "";
+  const pickCursor = picking ? ".mind-map-node[data-node-id] > div:first-child{cursor:crosshair}" : "";
+
+  return createPortal(
+    <>
+      <style>{outline + sourceOutline + pickCursor}</style>
+      <section ref={panelRef} id="tf-merge-panel" role="dialog" aria-modal="false" aria-labelledby="tf-merge-title"
+        onKeyDown={(event) => event.stopPropagation()}
+        className={"fixed z-[10000] overflow-y-auto rounded-xl border p-3.5 shadow-2xl " + surface}>
+        <div className="mb-3 flex items-center gap-2">
+          <GitMerge size={17} className="shrink-0 text-purple-500" />
+          <h2 id="tf-merge-title" className="flex-1 text-sm font-semibold">Merge Notes</h2>
+          <button type="button" aria-label="Cancel merge" onClick={onCancel} className={"rounded-md p-1 " + muted}><X size={16} /></button>
         </div>
-        <div className={"rounded-lg border p-3 " + option}>
-          <div className={"text-[10px] uppercase tracking-wider " + muted}>Merge into</div>
-          <div className="mt-1 break-words text-sm font-semibold">{destination ? destination.text || "Untitled" : "Node no longer exists"}</div>
+        <div className={"mb-3 flex items-center justify-between gap-2 rounded-lg border p-2.5 " + option}>
+          <span className={"shrink-0 text-[10px] uppercase tracking-wider " + muted}>Merge into</span>
+          <strong className="min-w-0 break-words text-right text-xs">{destination ? destination.text || "Untitled" : "Node no longer exists"}</strong>
         </div>
-        {!destination ? <p role="alert" className="text-sm text-red-500">Choose an existing destination and try again.</p> : (
-          <>
+        {!destination ? <p role="alert" className="text-xs text-red-500">Choose an existing destination and try again.</p> : (
+          <div className="space-y-2.5">
             {step === "confirm" && <>
-              <p className="text-sm">Do you want to merge another note into this selected node?</p>
+              <p className="text-xs">Merge another note into this selected node?</p>
               <button type="button" className={"w-full " + primary} onClick={() => setStep("type")}>Confirm</button>
             </>}
             {step === "type" && <>
-              <p className="text-sm font-medium">What would you like to merge?</p>
-              <button type="button" onClick={() => choose("existing")} className={"flex w-full items-center gap-3 rounded-xl border p-3 text-left " + option}>
-                <GitBranch size={20} className="shrink-0 text-purple-500" />
-                <span><span className="block text-sm font-semibold">Existing Note</span><span className={"block text-xs " + muted}>Move a node and all of its child nodes.</span></span>
+              <p className={"text-xs " + muted}>Choose what to merge.</p>
+              <button type="button" onClick={() => choose("existing")} className={"flex w-full items-center gap-2 rounded-lg border p-2.5 text-left " + option}>
+                <GitBranch size={16} className="shrink-0 text-purple-500" /><span className="text-xs font-semibold">Existing Note</span>
               </button>
-              <button type="button" onClick={() => choose("file")} className={"flex w-full items-center gap-3 rounded-xl border p-3 text-left " + option}>
-                <FolderOpen size={20} className="shrink-0 text-purple-500" />
-                <span><span className="block text-sm font-semibold">Saved Mind Map</span><span className={"block text-xs " + muted}>Attach a previously exported ThoughtFlow JSON file.</span></span>
+              <button type="button" onClick={() => choose("file")} className={"flex w-full items-center gap-2 rounded-lg border p-2.5 text-left " + option}>
+                <FolderOpen size={16} className="shrink-0 text-purple-500" /><span className="text-xs font-semibold">Saved Mind Map</span>
               </button>
             </>}
-            {step === "source" && (sourceType === "existing" ? <>
-              <label className="block text-sm font-medium" htmlFor="tf-merge-search">Select the note to move</label>
-              <input id="tf-merge-search" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search notes..." className={"w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-purple-500 " + option} />
-              <div role="group" aria-label="Available branches" className="max-h-[240px] space-y-1.5 overflow-y-auto">
-                {filtered.map((item) => (
-                  <button type="button" key={item.id} aria-pressed={item.id === sourceId} onClick={() => setSourceId(item.id)}
-                    className={"w-full rounded-lg border p-2.5 text-left " + (item.id === sourceId ? "border-purple-500 bg-purple-500/10" : option)}>
-                    <div className="break-words text-sm font-medium">{item.label}</div>
-                    <div className={"break-words text-[11px] " + muted}>{item.path} · {item.count} {item.count === 1 ? "node" : "nodes"}</div>
-                  </button>
-                ))}
-                {!filtered.length && <p className={"py-3 text-center text-xs " + muted}>No eligible notes found. The root, destination and its ancestors cannot be moved into this node.</p>}
-              </div>
-              <button type="button" disabled={!selected} className={"w-full " + primary} onClick={() => setStep("direction")}>Continue</button>
-            </> : <>
-              <label htmlFor="tf-merge-file" className="block text-sm font-medium">Choose an exported mind map</label>
-              <input id="tf-merge-file" type="file" accept=".json,application/json" onChange={readFile} className={"w-full rounded-lg border p-2 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-purple-600 file:px-3 file:py-2 file:text-white " + option} />
-              {fileName && <div className={"break-words text-xs " + muted}>{reading ? "Reading " : "Selected: "}{fileName}</div>}
-              {importedTree && <p className="break-words text-sm">Root: <strong>{importedTree.text || "Untitled"}</strong></p>}
-              <button type="button" disabled={reading || !importedTree} className={"w-full " + primary} onClick={() => setStep("direction")}>Continue</button>
-            </>)}
-            {step === "direction" && <>
-              <p className="text-sm font-medium">Choose the merge direction</p>
-              <p className={"text-xs " + muted}>{sourceType === "existing" ? selected?.label || "Selected note" : importedTree?.text || fileName} → {destination.text || "Untitled"}</p>
-              <div className="grid grid-cols-2 gap-2">
-                {[["right", ArrowRight, "Right"], ["down", ArrowDown, "Below"]].map(([value, Icon, label]) => (
-                  <button type="button" key={value} aria-pressed={direction === value} onClick={() => setDirection(value)}
-                    className={"flex flex-col items-center gap-2 rounded-xl border p-4 text-sm font-semibold " + (direction === value ? "border-purple-500 bg-purple-500/10" : option)}>
-                    <Icon size={22} className="text-purple-500" />{label}
-                  </button>
-                ))}
-              </div>
-              <p className={"text-xs " + muted}>All child nodes and notes will stay together. Other nodes will not move.</p>
-              <button type="button" className={"w-full " + primary} onClick={submit}>Merge Now</button>
+            {step === "source" && <>
+              {sourceType === "existing" ? <>
+                <div className={"flex items-start gap-2 text-xs " + muted}>
+                  <MousePointer size={15} className="mt-0.5 shrink-0 text-purple-500" />
+                  <span>{selected ? "Click another canvas node to change your selection." : "Click the node you want to move directly on the canvas."}</span>
+                </div>
+                {!choices.length && <p className="text-xs text-amber-500">No eligible branches. Go back to choose a saved mind map.</p>}
+                {selected && <div className={"rounded-lg border p-2.5 " + option} aria-live="polite">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-500">Selected source</div>
+                  <div className="mt-1 break-words text-xs font-semibold">{selected.label}</div>
+                  <div className={"mt-0.5 break-words text-[11px] " + muted}>{selected.path} · {selected.count} {selected.count === 1 ? "node" : "nodes"}</div>
+                </div>}
+              </> : <>
+                <label htmlFor="tf-merge-file" className="block text-xs font-medium">Choose an exported mind map</label>
+                <input id="tf-merge-file" type="file" accept=".json,application/json" onChange={readFile} className={"w-full rounded-lg border p-1.5 text-xs file:mr-2 file:rounded-md file:border-0 file:bg-purple-600 file:px-2 file:py-1.5 file:text-white " + option} />
+                {fileName && <div className={"break-words text-[11px] " + muted}>{reading ? "Reading " : "Selected: "}{fileName}</div>}
+                {importedTree && <p className="break-words text-xs">Root: <strong>{importedTree.text || "Untitled"}</strong></p>}
+              </>}
+              {(sourceType === "existing" ? selected : importedTree) && <>
+                <p className={"text-xs " + muted}>Merge direction</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {[["right", ArrowRight, "Right"], ["down", ArrowDown, "Below"]].map(([value, Icon, label]) => (
+                    <button type="button" key={value} aria-pressed={direction === value} onClick={() => setDirection(value)}
+                      className={"flex items-center justify-center gap-2 rounded-lg border py-2 text-xs font-semibold " + (direction === value ? "border-purple-500 bg-purple-500/10" : option)}>
+                      <Icon size={16} className="text-purple-500" />{label}
+                    </button>
+                  ))}
+                </div>
+                <button type="button" disabled={!ready} className={"flex w-full items-center justify-center gap-2 " + primary} onClick={submit}><GitMerge size={15} />Merge Now</button>
+              </>}
             </>}
-          </>
+          </div>
         )}
-        {error && <p role="alert" className="rounded-lg bg-red-500/10 p-2 text-xs text-red-500">{error}</p>}
-        <div className="flex justify-between gap-2 border-t border-zinc-500/20 pt-3">
+        {error && <p role="alert" className="mt-2 rounded-md bg-red-500/10 p-2 text-xs text-red-500">{error}</p>}
+        <div className="mt-3 flex justify-between gap-2 border-t border-zinc-500/20 pt-2">
           {step !== "confirm" ? <button type="button" className={secondary} onClick={back}>Back</button> : <span />}
           <button type="button" className={secondary} onClick={onCancel}>Cancel</button>
         </div>
-      </div>
-    </dialog>
+      </section>
+    </>, document.body
   );
 }
 
 export default function MergeControl({ tree, activeNode, isDarkMode, disabled, onMerge }) {
   const [destination, setDestination] = useState(null);
+  const anchorRef = useRef(null);
+  const open = !!destination && !!tree && !disabled;
+  // Reset a pending merge when the editor leaves normal mode or is cleared.
+  useEffect(() => {
+    if (disabled || !tree) setDestination(null);
+  }, [disabled, tree]);
   return (
     <>
-      <button type="button" disabled={disabled || !activeNode || !tree}
+      <button ref={anchorRef} type="button" disabled={disabled || !activeNode || !tree}
+        aria-expanded={open} aria-controls={open ? "tf-merge-panel" : undefined}
         title="Merge another note or saved mind map into the selected node"
-        onClick={() => setDestination({ id: activeNode.id })}
+        onClick={() => setDestination(open ? null : { id: activeNode.id })}
         className="flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-semibold text-zinc-300 shadow-lg transition-colors hover:border-purple-500 hover:bg-zinc-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40">
         <GitMerge className="h-4 w-4 text-purple-400" /><span>Merge</span>
       </button>
-      {destination && tree && !disabled && (
-        <MergeDialog tree={tree} destinationId={destination.id} isDarkMode={isDarkMode} onMerge={onMerge} onCancel={() => setDestination(null)} />
+      {open && (
+        <MergePanel tree={tree} destinationId={destination.id} isDarkMode={isDarkMode} anchorRef={anchorRef} onMerge={onMerge} onCancel={() => setDestination(null)} />
       )}
     </>
   );
