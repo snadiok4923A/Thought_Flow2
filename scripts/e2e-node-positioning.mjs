@@ -106,7 +106,7 @@ async function main() {
     "--remote-debugging-port=" + DEBUG_PORT,
     "--user-data-dir=" + path.join(profile, "profile"),
     "--no-first-run", "--no-default-browser-check",
-    "--window-size=1600,1000",
+    "--window-size=2400,1400",
     "about:blank",
   ], { stdio: "ignore" });
   const cleanup = () => {
@@ -129,7 +129,8 @@ async function main() {
     }, 20000, "chrome");
     const browser = await CDP.connect(version.webSocketDebuggerUrl);
     const { targetId } = await browser.send("Target.createTarget", { url: URL_APP });
-    const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
+    // Reassigned when a section starts a brand-new board in its own tab.
+    let { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
     await browser.send("Runtime.enable", {}, sessionId);
     await browser.send("Page.enable", {}, sessionId);
 
@@ -321,6 +322,135 @@ async function main() {
     check(groupMoved.length === 0,
       "creating a node after a group drag left every group coordinate untouched" +
       (groupMoved.length ? " (moved: " + groupMoved.join(", ") + ")" : ""));
+
+    // ---- H. deterministic sibling layout (fresh board per direction) ----
+    const pos = (map) => (id) => ({ x: Math.round(parseFloat(map[id].left)), y: Math.round(parseFloat(map[id].top)) });
+
+    const startBoard = async (label) => {
+      // A fresh tab is a clean board (the app keeps no board in storage), and
+      // avoids reusing the previous document's CDP execution context.
+      await browser.send("Target.closeTarget", { targetId }).catch(() => {});
+      const fresh = await browser.send("Target.createTarget", { url: URL_APP });
+      const attached = await browser.send("Target.attachToTarget", { targetId: fresh.targetId, flatten: true });
+      sessionId = attached.sessionId;
+      await browser.send("Runtime.enable", {}, sessionId);
+      await browser.send("Page.enable", {}, sessionId);
+      await waitFor(() => evaluate("!!document.querySelector('input[placeholder^=\"Try typing\"]')"), 25000, "welcome screen");
+      await evaluate(`(() => {
+        const input = document.querySelector('input[placeholder^="Try typing"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, ${JSON.stringify(label)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('form button[type="submit"]').click();
+      })()`);
+      await waitFor(() => evaluate("!!document.querySelector('#node-root')"), 10000, "root node");
+    };
+
+    // Bulk creation with realistic discrete clicks, no per-click reads.
+    const bulkCreate = async (direction, times, gapMs = 60) => {
+      const label = direction === "bottom" ? "below" : `to the ${direction}`;
+      const beforeCount = await count();
+      const beforePositions = saved(await coords());
+      for (let i = 0; i < times; i++) {
+        await evaluate(`document.querySelector('#node-root button[title^="Create connected blank node ${label}"]').click()`);
+        await sleep(gapMs);
+      }
+      await sleep(500);
+      const added = (await count()) - beforeCount;
+      check(added === times,
+        `${times} ${direction} child(ren) were created` + (added !== times ? ` (created ${added})` : ""));
+      const afterPositions = saved(await coords());
+      const movedIds = Object.keys(beforePositions).filter((id) => beforePositions[id] !== afterPositions[id]);
+      check(movedIds.length === 0,
+        `creating ${times} ${direction} child(ren) left existing nodes untouched` +
+        (movedIds.length ? " (moved: " + movedIds.join(", ") + ")" : ""));
+      return times;
+    };
+
+    const PATTERN = [0, 18, -18, 9, -9];
+
+    // H1. right side: fixed creation area, repeating offsets
+    await startBoard("Layout Right");
+    const rootRight = pos(await coords())("root");
+    await bulkCreate("right", 1);
+    const rightIds = Object.keys(await coords()).filter((id) => id !== "root");
+    const firstRightAt = pos(await coords())(rightIds[0]);
+    check(firstRightAt.x === rootRight.x + 180 && firstRightAt.y === rootRight.y,
+      "the first right child sits directly to the right of its parent" +
+      (firstRightAt.x !== rootRight.x + 180 || firstRightAt.y !== rootRight.y
+        ? ` (got ${firstRightAt.x},${firstRightAt.y} expected ${rootRight.x + 180},${rootRight.y})` : ""));
+
+    await bulkCreate("right", 4);
+    for (const total of [10, 20, 100]) {
+      await bulkCreate("right", total - ((await count()) - 1), 40);
+      const ids = Object.keys(await coords()).filter((id) => id !== "root");
+      const at = pos(await coords());
+      const xs = [...new Set(ids.map((id) => at(id).x))];
+      const ys = ids.map((id) => at(id).y);
+      const expectedY = ids.map((_, i) => rootRight.y + PATTERN[i % PATTERN.length]);
+      const maxOffset = Math.max(...ys.map((y) => Math.abs(y - rootRight.y)));
+      check(xs.length === 1 && xs[0] === rootRight.x + 180,
+        `after ${total} right children every child keeps the same fixed x` + (xs.length !== 1 ? ` (xs: ${xs.join("/")})` : ""));
+      check(ys.every((y, i) => y === expectedY[i]),
+        `after ${total} right children the y offsets repeat the bounded pattern` +
+        (!ys.every((y, i) => y === expectedY[i]) ? ` (ys: ${ys.slice(0, 8).join("/")}... expected ${expectedY.slice(0, 8).join("/")}...)` : ""));
+      check(maxOffset <= 18,
+        `after ${total} right children the oldest child is still within 18px of the parent's line (max ${maxOffset}px)`);
+      check(ys.length === total, `all ${total} right children are inside one fixed creation area`);
+    }
+
+    // The newest child is on top of the pile and can still be dragged.
+    const rightNow = await coords();
+    const rightIdsAll = Object.keys(rightNow).filter((id) => id !== "root");
+    const newestRight = rightIdsAll[rightIdsAll.length - 1];
+    const newestBefore = pos(rightNow)(newestRight);
+    await drag(newestRight, 200, 160);
+    const newestAfter = pos(await coords())(newestRight);
+    check(newestAfter.x !== newestBefore.x || newestAfter.y !== newestBefore.y,
+      "the newest right child is visible on top and can be dragged" +
+      (newestAfter.x === newestBefore.x && newestAfter.y === newestBefore.y ? ` (stuck at ${newestBefore.x},${newestBefore.y})` : ""));
+
+    // A dragged sibling is never pulled back into the creation area.
+    const draggedRight = newestAfter;
+    const beforeExtraIds = new Set(Object.keys(await coords()));
+    await bulkCreate("right", 1);
+    const extraCoords = await coords();
+    const afterExtra = pos(extraCoords)(newestRight);
+    check(afterExtra.x === draggedRight.x && afterExtra.y === draggedRight.y,
+      "a manually dragged right child keeps its exact position when the next child is created");
+    const newRight = Object.keys(extraCoords).find((id) => !beforeExtraIds.has(id));
+    const extraAt = pos(extraCoords)(newRight);
+    check(extraAt.x === rootRight.x + 180 && Math.abs(extraAt.y - rootRight.y) <= 18,
+      "the next created right child still lands inside the fixed creation area");
+
+    // H2. bottom side: fixed creation area, repeating offsets
+    await startBoard("Layout Bottom");
+    const rootBottom = pos(await coords())("root");
+    await bulkCreate("bottom", 1);
+    const firstBottom = Object.keys(await coords()).filter((id) => id !== "root");
+    const firstBottomAt = pos(await coords())(firstBottom[0]);
+    check(firstBottomAt.x === rootBottom.x && firstBottomAt.y === rootBottom.y + 95,
+      "the first bottom child sits directly below its parent" +
+      (firstBottomAt.x !== rootBottom.x || firstBottomAt.y !== rootBottom.y + 95
+        ? ` (got ${firstBottomAt.x},${firstBottomAt.y} expected ${rootBottom.x},${rootBottom.y + 95})` : ""));
+
+    for (const total of [5, 20, 100]) {
+      const have = (await count()) - 1;
+      await bulkCreate("bottom", total - have, 40);
+      const at = pos(await coords());
+      const ids = Object.keys(await coords()).filter((id) => id !== "root");
+      const xs = ids.map((id) => at(id).x);
+      const ys = [...new Set(ids.map((id) => at(id).y))];
+      const expectedX = ids.map((_, i) => rootBottom.x + PATTERN[i % PATTERN.length]);
+      const maxOffset = Math.max(...xs.map((x) => Math.abs(x - rootBottom.x)));
+      check(ys.length === 1 && ys[0] === rootBottom.y + 95,
+        `after ${total} bottom children every child keeps the same fixed y` + (ys.length !== 1 ? ` (ys: ${ys.join("/")})` : ""));
+      check(xs.every((x, i) => x === expectedX[i]),
+        `after ${total} bottom children the x offsets repeat the bounded pattern` +
+        (!xs.every((x, i) => x === expectedX[i]) ? ` (xs: ${xs.slice(0, 8).join("/")}... expected ${expectedX.slice(0, 8).join("/")}...)` : ""));
+      check(maxOffset <= 18,
+        `after ${total} bottom children the oldest child is still within 18px of the parent's line (max ${maxOffset}px)`);
+    }
   } catch (error) {
     console.error("E2E ERROR:", error.message);
     failures.push(error.message);
@@ -333,6 +463,7 @@ async function main() {
     process.exit(1);
   }
   console.log("\nPASS node positioning: manual coordinates survive every creation path");
+  console.log("PASS bounded creation area: repeating offsets, no growth with child count");
   process.exit(0);
 }
 

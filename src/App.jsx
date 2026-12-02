@@ -1424,8 +1424,7 @@ export default function ThoughtFlowApp() {
       latestTree,
       targetNode.id,
       targetDir,
-      customText,
-      { dimensions: dimensionsMapRef.current }
+      customText
     );
 
     if (updatedTree && newNode) {
