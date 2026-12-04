@@ -78,21 +78,47 @@
   // Serialize semantic answer content, never the provider's raw page HTML.
   // DOM references remain local to the content script; only safe strings are
   // sent for an eligible LIVE reply. Plain text still owns turn identity.
-  function richAnswer(roots, fallbackText) {
+  function richAnswer(roots, fallbackText, platform = "") {
     if (!roots?.length) return "";
     const allowed = new Set("p div span br hr h1 h2 h3 h4 h5 h6 strong b em i u s del strike sub sup mark blockquote ul ol li dl dt dd pre code table caption thead tbody tfoot tr th td a".split(" "));
     const drop = new Set("script style iframe object embed link meta base template form input textarea select button svg canvas video audio noscript".split(" "));
     const escape = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
     const normalizeCoverage = (s) => String(s || "").replace(/(?:chatgpt|gemini|assistant|model|you)\s+said\s*:/gi,"").replace(/\s+/g,"");
+    const gemini = platform === "gemini";
+    const coverage = normalizeCoverage(fallbackText);
+    const tableRoles = { table: "table", rowgroup: "tbody", row: "tr", columnheader: "th", rowheader: "th", cell: "td", gridcell: "td" };
+    const sourceSelector = 'source-inline-chip, source-chip, citation-chip, [class*="citation" i], [class*="source-chip" i], [data-test-id*="citation" i], [data-testid*="citation" i], [aria-label*="source" i]';
+    function sourceLabel(node) {
+      if (!gemini || !node.getClientRects?.().length) return "";
+      const label = String(node.innerText || "").trim();
+      if (!label || label.length > 300 || !coverage.includes(normalizeCoverage(label))) return "";
+      if (/^(?:copy|copy code|copy table|show sources|sources|share|more|expand|collapse|like|dislike|regenerate|read aloud|listen)$/i.test(label)) return "";
+      // Gemini source chips may be buttons, sometimes aria-hidden but visibly
+      // rendered. Keep their visible label, never their interactive behavior.
+      const marked = node.closest?.(sourceSelector);
+      const domainLabel = /(?:^|[\s(])(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[\/\s)]|$)/i.test(label);
+      return marked || domainLabel ? label : "";
+    }
     let chars = 0;
     let structured = false;
     function walk(node, depth = 0) {
       if (depth > 150 || ++chars > 100000) throw Error("rich content too large");
       if (node.nodeType === 3) return escape(node.nodeValue);
       if (node.nodeType !== 1) return "";
-      const tag = String(node.localName || "").toLowerCase();
-      if (drop.has(tag) || node.hidden || node.getAttribute("aria-hidden") === "true" ||
-          node.matches?.(".sr-only, .visually-hidden, [role='toolbar'], [data-testid='copy-turn-action-button'], [data-testid='copy-code-button']")) return "";
+      const originalTag = String(node.localName || "").toLowerCase();
+      if (node.hidden || node.matches?.(".sr-only, .visually-hidden, [role='toolbar'], [data-testid='copy-turn-action-button'], [data-testid='copy-code-button']")) return "";
+      if (gemini && (originalTag === "button" || node.getAttribute("aria-hidden") === "true")) {
+        const label = sourceLabel(node);
+        if (label) return "<span>" + escape(label) + "</span>";
+      }
+      if (drop.has(originalTag) || node.getAttribute("aria-hidden") === "true") return "";
+      // Gemini can use custom wrappers or accessible role-based tables.
+      // Convert explicit semantics, not guessed columns from flattened text.
+      const role = node.getAttribute("role") || "";
+      const tag = gemini && !allowed.has(originalTag) && Object.hasOwn(tableRoles, role)
+        ? tableRoles[role]
+        : gemini && (originalTag === "div" || originalTag === "span") && Object.hasOwn(tableRoles, role)
+          ? tableRoles[role] : originalTag;
       // Some providers show accessible MathML and visual math simultaneously.
       // Keep the readable TeX annotation once instead of duplicating glyphs.
       if (node.matches?.(".katex")) {
@@ -663,7 +689,7 @@
             return; // do not store or retry historical Q+A
           }
           if (!fpWasLive) state.liveTurns.set(fp, now);
-          p.answerHtml = richAnswer(p.richRoots, p.answer);
+          p.answerHtml = richAnswer(p.richRoots, p.answer, selectors.platform);
           const answerSig = hash(normalize(p.answer) + (p.answerHtml ? "\u0001" + p.answerHtml : ""));
           const sentSig = state.sentAnswers.get(fp);
           if (state.seen.has(fp)) {
