@@ -36,6 +36,7 @@
         role: r.role,
         text: r.text.trim().slice(0, 120000),
         id: typeof r.id === "string" ? r.id : "",
+        ...(Array.isArray(r.richRoots) && r.richRoots.length ? { richRoots: r.richRoots } : {}),
       }));
     } catch (error) {
       try {
