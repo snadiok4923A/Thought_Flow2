@@ -43,6 +43,14 @@ globalThis.TF_SELECTORS = (function () {
     return t;
   }
 
+  function assistantBody(el) {
+    // The same exact element supplies text and rich DOM. Prefer the complete
+    // response body rather than a nested first paragraph or markdown fragment.
+    const selector = "structured-content-container.model-response-text, .model-response-text, message-content";
+    const body = el.querySelector(selector);
+    return body || el;
+  }
+
   function messageText(el, role) {
     if (role === "user") {
       // Prefer question paragraphs, excluding Gemini's hidden "You said".
@@ -55,10 +63,8 @@ globalThis.TF_SELECTORS = (function () {
       if (query) return removeSpeakerPrefix(textOf(query), role);
     } else {
       // The model speaker announcer is a sibling, NOT part of response text.
-      var response = el.querySelector(
-        "structured-content-container.model-response-text, .model-response-text, message-content"
-      );
-      if (response) {
+      var response = assistantBody(el);
+      if (response && response !== el) {
         var bodyText = textOf(response);
         if (bodyText) return bodyText;
       }
@@ -116,7 +122,7 @@ globalThis.TF_SELECTORS = (function () {
         out.push({
           role: item.role,
           text: text, // exact visible text — never summarized or rewritten
-          ...(item.role === "assistant" && item.el.nodeType === 1 ? { richRoots: [item.el.querySelector("structured-content-container.model-response-text, .model-response-text, message-content") || item.el] } : {}),
+          ...(item.role === "assistant" && item.el.nodeType === 1 ? { richRoots: [assistantBody(item.el)] } : {}),
           id: item.el.getAttribute("data-message-id") || item.el.id || "",
         });
       });

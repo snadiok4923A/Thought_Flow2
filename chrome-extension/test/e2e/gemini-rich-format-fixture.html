@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Gemini rich capture regression</title>
+<model-response><message-content id="answer"><p>A CPU is a <strong>generalist</strong>.</p><source-inline-chip><button>AWS - Amazon.com</button></source-inline-chip><table><thead><tr><th>Feature</th><th>CPU</th><th>GPU</th></tr></thead><tbody><tr><td>Role</td><td>General processing</td><td>Parallel processing</td></tr><tr><td>Memory</td><td>RAM</td><td>VRAM</td></tr></tbody></table><p>Both work together.</p><button>Copy</button></message-content></model-response>
+<user-query style="display:none"><p class="query-text-line">CPU and GPU</p></user-query>
+<div id="roleTable"><div role="table"><div role="rowgroup"><div role="row"><span role="columnheader">Feature</span><span role="columnheader">CPU</span><span role="columnheader">GPU</span></div><div role="row"><span role="cell">Memory</span><span role="cell">RAM</span><span role="cell">VRAM</span></div></div></div></div>
+<pre id="result"></pre>
+<script src="../../content/capture-core.js"></script>
+<script src="../../content/selectors-gemini.js"></script>
+<script type="module">
+import { buildCaptureNoteHtml } from "../../../src/utils/aiCapture.js";
+const answer = document.querySelector("#answer");
+const text = answer.innerText;
+const serialize = globalThis.TFCapture.richAnswer;
+const markup = serialize([answer], text, "gemini");
+const output = document.createElement("div");
+output.innerHTML = buildCaptureNoteHtml({question:"CPU and GPU",answer:text,answerHtml:markup});
+const roleRoot = document.querySelector("#roleTable");
+const roleMarkup = serialize([roleRoot],roleRoot.innerText,"gemini");
+const roleOutput = document.createElement("div");
+roleOutput.innerHTML = roleMarkup;
+const checks = {
+  citation: output.textContent.includes("AWS - Amazon.com"),
+  table: output.querySelectorAll("table tr").length === 3,
+  columns: Array.from(output.querySelectorAll("table tr")).every(row=>row.cells.length===3),
+  correctCells: output.querySelector("tbody tr")?.cells[2].textContent==="Parallel processing",
+  strong: output.querySelector("strong")?.textContent==="generalist",
+  complete: output.textContent.includes("Both work together."),
+  noButton: !output.querySelector("button"),
+  noCopy: !output.textContent.includes("Copy"),
+  roles: roleOutput.querySelectorAll("table tr").length===2 && roleOutput.querySelector("tr").cells.length===3,
+  noIncomplete: serialize([answer],text+"\nA missing final paragraph.","gemini")==="",
+  noChatGPTChange: serialize([answer],text,"chatgpt")==="",
+  legacyFallback: !buildCaptureNoteHtml({question:"Q",answer:text}).includes("<table>"),
+};
+document.documentElement.dataset.testStatus=Object.values(checks).every(Boolean)?"pass":"fail";
+document.querySelector("#result").textContent=JSON.stringify(checks,null,2);
+</script></html>
