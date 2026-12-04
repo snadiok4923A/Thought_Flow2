@@ -1553,6 +1553,7 @@ export default function ThoughtFlowApp() {
             source: item.source,
             question: item.question,
             answer: item.answer,
+            answerHtml: item.answerHtml,
           });
           tree = updatedTree;
           lastNode = newNode;
@@ -1667,9 +1668,12 @@ export default function ThoughtFlowApp() {
         const fp = directCaptureKey(payload, question, answer);
         const entry = ledger[fp];
         const existingNode = entry?.nodeId ? findNodeById(tree, entry.nodeId) : null;
+        const renderedNote = buildCaptureNoteHtml({ question, answer, answerHtml: payload.answerHtml });
+        const hasRichAnswer = renderedNote !== buildCaptureNoteHtml({ question, answer });
         const decision = decideDirectCapture({
           question,
           answer,
+          nextNoteHtml: hasRichAnswer ? renderedNote : undefined,
           ledgerEntry: entry,
           nodeNotes: existingNode ? String(existingNode.notes ?? '') : null,
         });
@@ -1683,12 +1687,14 @@ export default function ThoughtFlowApp() {
           flushPendingTextEditHistory();
           pushSnapshotToUndo(cloneMindMapState(tree, collapsedNodeIds));
           const updatedTree = updateNodeInTree(tree, existingNode.id, {
-            notes: buildCaptureNoteHtml({ source: payload.source || 'manual', question, answer }),
+            notes: renderedNote,
           });
-          ledger[fp] = { nodeId: existingNode.id, question, answer };
+          ledger[fp] = { nodeId: existingNode.id, question, answer, ...(hasRichAnswer ? { renderedNote } : {}) };
           saveDirectTurnLedger(ledger);
           treeDataRef.current = updatedTree;
           setTreeData(updatedTree);
+          setActiveNode(prev => prev?.id === existingNode.id && prev.notes === existingNode.notes
+            ? { ...prev, notes: renderedNote } : prev);
           setHasUnsavedChanges(true);
           console.log(`[AI Capture] Direct node updated with the complete answer: ${existingNode.id}`);
           ack(requestId, { received: true, created: false, updated: true });
@@ -1707,16 +1713,12 @@ export default function ThoughtFlowApp() {
           ack(requestId, { received: true, created: false, reason: 'website-off' });
           return;
         }
-        newNode.notes = buildCaptureNoteHtml({
-          source: payload.source || 'manual',
-          question,
-          answer,
-        });
+        newNode.notes = renderedNote;
         // Local dedupe ledger (same as server path) — a retried direct
         // delivery of the same pair never creates a second node.
         appliedMap[fp] = newNode.id;
         saveAppliedCaptureMap(appliedMap);
-        ledger[fp] = { nodeId: newNode.id, question, answer };
+        ledger[fp] = { nodeId: newNode.id, question, answer, ...(hasRichAnswer ? { renderedNote } : {}) };
         saveDirectTurnLedger(ledger);
         treeDataRef.current = updatedTree;
         setTreeData(updatedTree);
