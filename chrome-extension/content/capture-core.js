@@ -101,7 +101,7 @@
       }
       let children = Array.from(node.childNodes || [], (child) => walk(child, depth + 1)).join("");
       if (!allowed.has(tag)) return children;
-      if (/^(table|pre|code|h[1-6]|strong|b|em|i|ul|ol|blockquote|a|dl|hr)$/.test(tag)) structured = true;
+      if (/^(p|br|table|pre|code|h[1-6]|strong|b|em|i|ul|ol|blockquote|a|dl|hr)$/.test(tag)) structured = true;
       if (tag === "br" || tag === "hr") return "<" + tag + ">";
       let attrs = "";
       if (tag === "a") {
@@ -131,8 +131,28 @@
       const template = document.createElement("template");
       template.innerHTML = html;
       const visible = normalizeCoverage(template.content.textContent);
-      const expected = normalizeCoverage(fallbackText);
-      if (!visible || visible.length < expected.length * 0.75) return "";
+      if (!visible) return "";
+      // Require each meaningful source line in order. Browser innerText may
+      // include list markers or standalone Copy controls; tolerate only those
+      // presentation differences. Never accept a rich snapshot just because
+      // its character count looks close to the complete answer.
+      let cursor = 0;
+      for (const line of String(fallbackText || "").split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || /^(?:copy|copy code|copy table|(?:chatgpt|gemini|assistant|model|you) said:?)$/i.test(trimmed)) continue;
+        const exact = normalizeCoverage(trimmed);
+        let offset = visible.indexOf(exact, cursor);
+        let length = exact.length;
+        if (offset < 0) {
+          const withoutMarker = normalizeCoverage(trimmed.replace(/^(?:[•●▪◦*-]|\d+[.)])\s+/, ""));
+          if (withoutMarker && withoutMarker !== exact) {
+            offset = visible.indexOf(withoutMarker, cursor);
+            length = withoutMarker.length;
+          }
+        }
+        if (offset < 0) return "";
+        cursor = offset + length;
+      }
       return html;
     } catch { return ""; }
   }
@@ -832,5 +852,5 @@
     tick(); // initial baseline
   }
 
-  globalThis.TFCapture = { start };
+  globalThis.TFCapture = { start, richAnswer };
 })();

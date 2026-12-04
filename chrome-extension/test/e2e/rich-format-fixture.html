@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ThoughtFlow captured rich answer regression</title></head>
+<body>
+<div id="reply"><div class="markdown"><h3>Difference between SOAP and REST</h3><table><thead><tr><th>Basis</th><th>SOAP</th><th>REST</th></tr></thead><tbody><tr><td>Type</td><td>Messaging protocol</td><td>Architectural style</td></tr><tr><td>Data format</td><td>XML only</td><td>JSON, XML and others</td></tr></tbody></table><p><strong>In short:</strong> SOAP is suitable for strict standards.</p><ul><li>One</li><li>Two</li></ul><pre><code>def f():
+    return 1 &lt; 2</code></pre></div></div>
+<div id="notes" class="rich-text-content" contenteditable="true"></div>
+<pre id="result"></pre>
+<script src="../../content/capture-core.js"></script>
+<script type="module">
+import { sanitizeCaptureAnswerHtml, buildCaptureNoteHtml, decideDirectCapture } from "../../../src/utils/aiCapture.js";
+const r = document.querySelector("#reply"), notes = document.querySelector("#notes");
+const answer = r.innerText, question = "Write a short note on web services (SOAP vs REST).";
+const html = globalThis.TFCapture.richAnswer([r, r.firstElementChild], answer);
+const renderedNote = buildCaptureNoteHtml({ question, answer, answerHtml: html });
+notes.innerHTML = renderedNote;
+const checks = {
+  tableRows: notes.querySelectorAll("table tr").length === 3,
+  columns: Array.from(notes.querySelectorAll("table tr")).every(tr => tr.cells.length === 3),
+  correctCells: notes.querySelector("tbody tr")?.cells[1].textContent === "Messaging protocol",
+  noDuplicate: notes.querySelectorAll("table").length === 1,
+  heading: notes.querySelector("h3")?.textContent === "Difference between SOAP and REST",
+  bold: notes.querySelector("strong")?.textContent === "In short:",
+  list: notes.querySelectorAll("ul li").length === 2,
+  code: notes.querySelector("pre code")?.textContent === "def f():\n    return 1 < 2",
+  allText: notes.querySelector(".tf-captured-answer")?.textContent.replace(/\s+/g,"") === r.textContent.replace(/\s+/g,""),
+  partialFallback: globalThis.TFCapture.richAnswer([r], answer + "\nMissing final paragraph.") === "",
+  rejectWrongContent: globalThis.TFCapture.richAnswer([r], answer.replace("Messaging protocol","Different content")) === "",
+};
+const malicious = sanitizeCaptureAnswerHtml('<p onclick="alert(1)" style="color:red">Safe</p><script>alert(1)<\/script><iframe src="https://example.test"></iframe><img src=x onerror="alert(1)"><a href="javascript:alert(1)">unsafe</a><a href="https://example.com/">safe link</a>');
+const temp = document.createElement("div"); temp.innerHTML = malicious;
+checks.sanitize = !temp.querySelector("script,iframe,img,[onclick],[style],[onerror]") && !temp.querySelector("a").hasAttribute("href") && temp.querySelectorAll("a")[1].href === "https://example.com/";
+const plain = buildCaptureNoteHtml({question,answer});
+checks.legacy = !plain.includes("<table>") && plain.includes("Messaging protocol");
+const entry = {nodeId:"n1",question,answer,renderedNote};
+checks.duplicate = decideDirectCapture({question,answer,nextNoteHtml:renderedNote,ledgerEntry:entry,nodeNotes:renderedNote}).action === "duplicate";
+checks.edited = decideDirectCapture({question,answer:answer+" more",nextNoteHtml:renderedNote+" more",ledgerEntry:entry,nodeNotes:"<p>my changes</p>"}).action === "duplicate";
+checks.upgrade = decideDirectCapture({question,answer,nextNoteHtml:renderedNote,ledgerEntry:{nodeId:"n1",question,answer},nodeNotes:plain}).action === "update";
+const passed = Object.values(checks).every(Boolean);
+document.documentElement.dataset.testStatus = passed ? "pass" : "fail";
+document.querySelector("#result").textContent = JSON.stringify(checks,null,2);
+if (!passed) throw Error("Rich capture regression");
+</script>
+</body></html>
