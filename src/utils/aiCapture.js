@@ -105,13 +105,63 @@ export function sourceLabel(source) {
 
 // Keep only the actual question and answer; never add platform/speaker
 // labels to the Notes editor. Separate the two messages with a blank line.
-// Escape user-provided HTML, preserving line breaks within each message.
-export function buildCaptureNoteHtml({ question, answer }) {
-  return (
-    `<p>${textToHtml(question)}</p>` +
-    `<p><br></p>` +
-    `<p>${textToHtml(answer)}</p>`
-  );
+// Preserve semantic rich answers when available; old extension versions and
+// manual capture retain exactly the previous escaped-text behavior.
+
+// Incoming HTML is untrusted, even if the content script already filtered it.
+// Rebuild allowed semantic tags in an inert template. No page classes, style,
+// events, scripts, remote images or arbitrary attributes cross into Notes.
+export function sanitizeCaptureAnswerHtml(html, doc = globalThis.document) {
+  if (typeof html !== "string" || !html.trim() || html.length > 500000 || !doc?.createElement) return "";
+  const allowed = new Set("p div span br hr h1 h2 h3 h4 h5 h6 strong b em i u s del strike sub sup mark blockquote ul ol li dl dt dd pre code table caption thead tbody tfoot tr th td a".split(" "));
+  const blocked = new Set("script style iframe object embed link meta base template form input textarea select button svg math canvas video audio noscript".split(" "));
+  try {
+    const input = doc.createElement("template");
+    const output = doc.createElement("div");
+    input.innerHTML = html;
+    let count = 0;
+    function copy(node, parent, depth) {
+      if (++count > 100000 || depth > 150) throw Error("capture markup too large");
+      if (node.nodeType === 3) {
+        parent.appendChild(doc.createTextNode(node.nodeValue || ""));
+        return;
+      }
+      if (node.nodeType !== 1 || node.namespaceURI !== "http://www.w3.org/1999/xhtml") return;
+      const tag = node.localName.toLowerCase();
+      if (blocked.has(tag) || node.hasAttribute("hidden") || node.getAttribute("aria-hidden") === "true") return;
+      let target = parent;
+      if (allowed.has(tag)) {
+        target = doc.createElement(tag);
+        if (tag === "a") {
+          try {
+            const url = new URL(node.getAttribute("href") || "");
+            if (["https:", "http:", "mailto:"].includes(url.protocol)) {
+              target.setAttribute("href", url.href);
+              target.setAttribute("rel", "noopener noreferrer");
+              target.setAttribute("target", "_blank");
+            }
+          } catch { /* preserve link label without an unsafe URL */ }
+        }
+        const attrs = tag === "td" || tag === "th" ? ["colspan", "rowspan"] : tag === "ol" ? ["start"] : tag === "li" ? ["value"] : [];
+        for (const attr of attrs) {
+          const value = node.getAttribute(attr);
+          if (value && /^\d{1,4}$/.test(value)) target.setAttribute(attr, value);
+        }
+        parent.appendChild(target);
+      }
+      for (const child of Array.from(node.childNodes)) copy(child, target, depth + 1);
+    }
+    for (const child of Array.from(input.content.childNodes)) copy(child, output, 0);
+    return output.textContent.trim() ? output.innerHTML : "";
+  } catch {
+    return "";
+  }
+}
+
+export function buildCaptureNoteHtml({ question, answer, answerHtml }) {
+  const rich = sanitizeCaptureAnswerHtml(answerHtml);
+  const body = rich ? `<div class="tf-captured-answer">${rich}</div>` : `<p>${textToHtml(answer)}</p>`;
+  return `<p>${textToHtml(question)}</p><p><br></p>` + body;
 }
 
 const TITLE_MAX = 80;
@@ -162,17 +212,17 @@ export function saveDirectTurnLedger(map) {
 
 // create → new node; update → same node, answer grew while streaming;
 // duplicate → already captured (or the user edited the note — never overwrite).
-export function decideDirectCapture({ question, answer, ledgerEntry, nodeNotes }) {
+export function decideDirectCapture({ question, answer, nextNoteHtml, ledgerEntry, nodeNotes }) {
   if (!ledgerEntry || !ledgerEntry.nodeId || typeof nodeNotes !== "string") {
     return { action: "create" };
   }
-  if (ledgerEntry.question === question && ledgerEntry.answer === answer) {
-    return { action: "duplicate" };
-  }
-  const expected = buildCaptureNoteHtml({
-    question: ledgerEntry.question,
-    answer: ledgerEntry.answer,
-  });
+  const sameText = ledgerEntry.question === question && ledgerEntry.answer === answer;
+  const expected = typeof ledgerEntry.renderedNote === "string"
+    ? ledgerEntry.renderedNote
+    : buildCaptureNoteHtml({ question: ledgerEntry.question, answer: ledgerEntry.answer });
+  // A formatting-only completion can repair an unchanged note, never replace
+  // user edits. Old/plain payload retries cannot downgrade an existing rich note.
+  if (sameText && (!nextNoteHtml || nextNoteHtml === expected)) return { action: "duplicate" };
   return nodeNotes === expected ? { action: "update" } : { action: "duplicate" };
 }
 

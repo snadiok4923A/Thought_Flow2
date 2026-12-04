@@ -77,3 +77,12 @@ const reloaded = loadDirectTurnLedger();
 assert.deepEqual(reloaded[fp], { nodeId: "n1", question, answer: partial });
 
 console.log("PASS direct capture creates once, updates grown answers, respects edited notes");
+
+const oldNote = buildCaptureNoteHtml({ question, answer: partial });
+const richNote = '<p>Explain closures</p><p><br></p><div class="tf-captured-answer"><p><strong>A closure</strong> captures its scope.</p></div>';
+const richEntry = { nodeId: "n1", question, answer: partial, renderedNote: richNote };
+assert.deepEqual(decideDirectCapture({ question, answer: partial, nextNoteHtml: richNote, ledgerEntry: { nodeId: "n1", question, answer: partial }, nodeNotes: oldNote }), { action: "update" });
+assert.deepEqual(decideDirectCapture({ question, answer: partial, nextNoteHtml: richNote, ledgerEntry: richEntry, nodeNotes: richNote }), { action: "duplicate" });
+assert.deepEqual(decideDirectCapture({ question, answer: partial, ledgerEntry: richEntry, nodeNotes: richNote }), { action: "duplicate" });
+assert.deepEqual(decideDirectCapture({ question, answer: full, nextNoteHtml: richNote + "<p>More</p>", ledgerEntry: richEntry, nodeNotes: "<p>Edited</p>" }), { action: "duplicate" });
+assert.deepEqual(decideDirectCapture({ question, answer: full, nextNoteHtml: richNote + "<p>More</p>", ledgerEntry: richEntry, nodeNotes: richNote }), { action: "update" });

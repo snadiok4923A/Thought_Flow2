@@ -556,3 +556,29 @@ html.mindmap-selection-mode body * {
 [data-theme="light"] .bg-zinc-950 {
   background-color: var(--tf-bg-app) !important;
 }
+
+/* Captured rich answers only — leave manual paste/editor layout untouched. */
+.rich-text-content .tf-captured-answer { overflow-wrap: anywhere; }
+.rich-text-content .tf-captured-answer p { margin: 0.45em 0; }
+.rich-text-content .tf-captured-answer h1,
+.rich-text-content .tf-captured-answer h2,
+.rich-text-content .tf-captured-answer h3,
+.rich-text-content .tf-captured-answer h4,
+.rich-text-content .tf-captured-answer h5,
+.rich-text-content .tf-captured-answer h6 { font-weight: 650; line-height: 1.35; margin: 1em 0 0.45em; }
+.rich-text-content .tf-captured-answer h1 { font-size: 1.5em; }
+.rich-text-content .tf-captured-answer h2 { font-size: 1.3em; }
+.rich-text-content .tf-captured-answer h3 { font-size: 1.15em; }
+.rich-text-content .tf-captured-answer li { margin: 0.2em 0; }
+.rich-text-content .tf-captured-answer table { border-collapse: collapse; width: 100%; margin: 0.75em 0; font-size: inherit; table-layout: auto; }
+.rich-text-content .tf-captured-answer th,
+.rich-text-content .tf-captured-answer td { border: 1px solid rgba(128,128,145,.35); padding: .45em .65em; vertical-align: top; text-align: left; }
+.rich-text-content .tf-captured-answer th { font-weight: 650; background: rgba(128,128,145,.12); }
+.rich-text-content .tf-captured-answer caption { caption-side: top; font-weight: 600; margin-bottom: .35em; text-align: left; }
+.rich-text-content .tf-captured-answer pre { max-width: 100%; overflow-x: auto; white-space: pre; padding: .8em; margin: .65em 0; background: rgba(128,128,145,.12); border: 1px solid rgba(128,128,145,.25); border-radius: 6px; }
+.rich-text-content .tf-captured-answer code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .92em; white-space: pre-wrap; }
+.rich-text-content .tf-captured-answer pre code { white-space: inherit; overflow-wrap: normal; }
+.rich-text-content .tf-captured-answer blockquote { border-left: 3px solid rgba(128,128,145,.45); padding-left: .9em; margin: .7em 0; }
+.rich-text-content .tf-captured-answer a { color: #a78bfa; text-decoration: underline; }
+[data-theme="light"] .rich-text-content .tf-captured-answer a { color: #6d28d9; }
+.rich-text-content .tf-captured-answer hr { border-top: 1px solid rgba(128,128,145,.35); margin: .9em 0; }
