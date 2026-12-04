@@ -283,7 +283,8 @@ globalThis.TF_GENERIC_SELECTORS = (function () {
 
   function strip(out) {
     return out.map(function (m) {
-      return { role: m.role, text: m.text, id: m.id || "" };
+      return { role: m.role, text: m.text, id: m.id || "",
+        ...(m.role === "assistant" && m.el?.nodeType === 1 ? { richRoots: [m.el] } : {}) };
     });
   }
 

@@ -61,3 +61,9 @@ For every extension release, increment chrome-extension/manifest.json and deploy
 Select a destination node, click **Merge** beside the theme switch, confirm the destination, and choose Existing Note or Saved Mind Map. Choose an existing branch directly on the canvas (or select an exported ThoughtFlow JSON file in the compact toolbar panel), choose Right or Below, then click Merge Now. The panel stays near the top Merge button without blocking the canvas. Existing branches are moved, not copied, with their entire subtree intact. Saved files are attached as independent copies with fresh node IDs. Unrelated nodes keep their positions; the incoming branch is translated as a unit. Undo/Redo supports the merge. Root moves and circular connections are rejected. Current exports contain the tree, not the separate Imported Files workspace list or collapsed-node state.
 
 Regression: `node --test tests/merge-mind-map.test.mjs`.
+
+### Captured answer formatting
+
+Current extension builds preserve semantic answer HTML (tables, headings, lists, emphasis, code and links) in captured Notes where the DOM provides it. Older extension payloads and unsupported rich content retain the complete plain-text fallback. Provider scripts, styles, interactive controls and unsafe links are not copied. Existing saved plain-text notes are not retroactively reconstructed.
+
+For the browser DOM regression fixture, serve the repository root with `python -m http.server 8000`, then open `http://localhost:8000/chrome-extension/test/e2e/rich-format-fixture.html` and check all assertions. The direct capture ledger also has regression checks at `node chrome-extension/test/direct-turn-decision.mjs`.

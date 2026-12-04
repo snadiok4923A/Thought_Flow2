@@ -74,6 +74,89 @@
     return SPEAKER_LABEL_ONLY.test(normalize(text).replace(/[\s:]+$/, ""));
   }
 
+
+  // Serialize semantic answer content, never the provider's raw page HTML.
+  // DOM references remain local to the content script; only safe strings are
+  // sent for an eligible LIVE reply. Plain text still owns turn identity.
+  function richAnswer(roots, fallbackText) {
+    if (!roots?.length) return "";
+    const allowed = new Set("p div span br hr h1 h2 h3 h4 h5 h6 strong b em i u s del strike sub sup mark blockquote ul ol li dl dt dd pre code table caption thead tbody tfoot tr th td a".split(" "));
+    const drop = new Set("script style iframe object embed link meta base template form input textarea select button svg canvas video audio noscript".split(" "));
+    const escape = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    const normalizeCoverage = (s) => String(s || "").replace(/(?:chatgpt|gemini|assistant|model|you)\s+said\s*:/gi,"").replace(/\s+/g,"");
+    let chars = 0;
+    let structured = false;
+    function walk(node, depth = 0) {
+      if (depth > 150 || ++chars > 100000) throw Error("rich content too large");
+      if (node.nodeType === 3) return escape(node.nodeValue);
+      if (node.nodeType !== 1) return "";
+      const tag = String(node.localName || "").toLowerCase();
+      if (drop.has(tag) || node.hidden || node.getAttribute("aria-hidden") === "true" ||
+          node.matches?.(".sr-only, .visually-hidden, [role='toolbar'], [data-testid='copy-turn-action-button'], [data-testid='copy-code-button']")) return "";
+      // Some providers show accessible MathML and visual math simultaneously.
+      // Keep the readable TeX annotation once instead of duplicating glyphs.
+      if (node.matches?.(".katex")) {
+        const tex = node.querySelector("annotation[encoding='application/x-tex']")?.textContent;
+        if (tex) { structured = true; return "<code>" + escape(tex) + "</code>"; }
+      }
+      let children = Array.from(node.childNodes || [], (child) => walk(child, depth + 1)).join("");
+      if (!allowed.has(tag)) return children;
+      if (/^(p|br|table|pre|code|h[1-6]|strong|b|em|i|ul|ol|blockquote|a|dl|hr)$/.test(tag)) structured = true;
+      if (tag === "br" || tag === "hr") return "<" + tag + ">";
+      let attrs = "";
+      if (tag === "a") {
+        const href = node.getAttribute("href") || "";
+        try {
+          const url = new URL(href, location.href);
+          if (["http:","https:","mailto:"].includes(url.protocol)) attrs = ' href="' + escape(url.href) + '"';
+        } catch { /* text remains */ }
+      }
+      if (tag === "td" || tag === "th" || tag === "ol" || tag === "li") {
+        for (const key of tag === "ol" ? ["start"] : tag === "li" ? ["value"] : ["colspan","rowspan"]) {
+          const value = node.getAttribute(key);
+          if (value && /^\d{1,4}$/.test(value)) attrs += " " + key + '="' + value + '"';
+        }
+      }
+      return "<" + tag + attrs + ">" + children + "</" + tag + ">";
+    }
+    try {
+      const unique = Array.from(new Set(roots)).filter((root) => root?.nodeType === 1 &&
+        !roots.some((other) => other !== root && other?.contains?.(root)));
+      if (!unique.length) return "";
+      const html = unique.map((root) => walk(root)).join("");
+      if (!structured || !html || html.length > 500000) return "";
+      // A partial/mismatched DOM snapshot is worse than the complete text.
+      // Check coverage without whitespace (table cells render with different
+      // tabs/newlines). Ignore common UI text and list numbering only.
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      const visible = normalizeCoverage(template.content.textContent);
+      if (!visible) return "";
+      // Require each meaningful source line in order. Browser innerText may
+      // include list markers or standalone Copy controls; tolerate only those
+      // presentation differences. Never accept a rich snapshot just because
+      // its character count looks close to the complete answer.
+      let cursor = 0;
+      for (const line of String(fallbackText || "").split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || /^(?:copy|copy code|copy table|(?:chatgpt|gemini|assistant|model|you) said:?)$/i.test(trimmed)) continue;
+        const exact = normalizeCoverage(trimmed);
+        let offset = visible.indexOf(exact, cursor);
+        let length = exact.length;
+        if (offset < 0) {
+          const withoutMarker = normalizeCoverage(trimmed.replace(/^(?:[•●▪◦*-]|\d+[.)])\s+/, ""));
+          if (withoutMarker && withoutMarker !== exact) {
+            offset = visible.indexOf(withoutMarker, cursor);
+            length = withoutMarker.length;
+          }
+        }
+        if (offset < 0) return "";
+        cursor = offset + length;
+      }
+      return html;
+    } catch { return ""; }
+  }
+
   function start(selectors) {
     if (!selectors || typeof selectors.collectMessages !== "function") return;
     if (!selectors.isSupportedPage()) return;
@@ -382,9 +465,15 @@
           const qKey = normalize(m.text).toLowerCase();
           const occurrence = occurrences.get(qKey) || 0;
           occurrences.set(qKey, occurrence + 1);
-          cur = { question: m.text, qid: m.id || "", answer: "", aid: "", qOccurrence: occurrence };
+          cur = { question: m.text, qid: m.id || "", answer: "", aid: "", qOccurrence: occurrence, richRoots: [] };
         } else if (m.role === "assistant" && cur) {
-          cur.answer = mergeAssistantText(cur.answer, m.text);
+          const previous = cur.answer;
+          const merged = mergeAssistantText(previous, m.text);
+          const roots = Array.isArray(m.richRoots) ? m.richRoots : [];
+          if (!previous || merged === m.text && merged !== previous) cur.richRoots = roots.slice();
+          else if (merged !== previous) cur.richRoots = [...cur.richRoots, ...roots];
+          else if (merged === m.text && !cur.richRoots.length) cur.richRoots = roots.slice();
+          cur.answer = merged;
           cur.aid = m.id || "";
         }
       }
@@ -451,7 +540,7 @@
         remember(fp);
         state.deliveryAttempts.delete(fp);
         state.retryAfter.delete(fp);
-        state.sentAnswers.set(fp, hash(normalize(pair.answer)));
+        state.sentAnswers.set(fp, hash(normalize(pair.answer) + (pair.answerHtml ? "\u0001" + pair.answerHtml : "")));
         consumeSubmittedQuestion(pair.question);
         if (resp.queued) dbg("send-ok", "queued (API offline)");
         else if (resp.duplicate) dbg("send-ok", "duplicate");
@@ -462,6 +551,7 @@
         conversationId: convId || "",
         question: pair.question,
         answer: pair.answer,
+        ...(pair.answerHtml ? { answerHtml: pair.answerHtml } : {}),
         messageIds: [pair.qid, pair.aid].filter(Boolean),
         fingerprint: fp,
         // direction + parentNodeId are intentionally omitted: the server fills
@@ -573,7 +663,8 @@
             return; // do not store or retry historical Q+A
           }
           if (!fpWasLive) state.liveTurns.set(fp, now);
-          const answerSig = hash(normalize(p.answer));
+          p.answerHtml = richAnswer(p.richRoots, p.answer);
+          const answerSig = hash(normalize(p.answer) + (p.answerHtml ? "\u0001" + p.answerHtml : ""));
           const sentSig = state.sentAnswers.get(fp);
           if (state.seen.has(fp)) {
             // An answer that grew after an earlier capture is the SAME turn,
@@ -591,7 +682,7 @@
           if (retryAt && now < retryAt) return;
           if (retryAt && now >= retryAt) state.retryAfter.delete(fp);
 
-          const sig = hash(normalize(p.question) + "\u0001" + normalize(p.answer));
+          const sig = hash(normalize(p.question) + "\u0001" + answerSig);
           let st = state.stats.get(fp);
           if (!st || st.lastSig !== sig) {
             const first = !st;
@@ -761,5 +852,5 @@
     tick(); // initial baseline
   }
 
-  globalThis.TFCapture = { start };
+  globalThis.TFCapture = { start, richAnswer };
 })();

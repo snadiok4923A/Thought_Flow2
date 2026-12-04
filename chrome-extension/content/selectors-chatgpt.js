@@ -88,9 +88,9 @@ globalThis.TF_SELECTORS = (function () {
     if (parts.length) {
       // The outermost body already contains every nested block; joining the
       // remaining outer bodies keeps split code/markdown containers complete.
-      return { el, text: parts.join("\n\n") };
+      return { el, text: parts.join("\n\n"), roots: bodies.filter((body) => !!textOf(body)) };
     }
-    return { el: turn, text: textOf(turn) };
+    return { el: turn, text: textOf(turn), roots: [turn] };
   }
 
   // Strategy A — data-message-author-role (single container per message)
@@ -109,6 +109,7 @@ globalThis.TF_SELECTORS = (function () {
         el: body.el,
         role: role,
         text: body.text,
+        roots: body.roots,
         id: el.getAttribute("data-message-id") || "",
       });
     });
@@ -134,7 +135,7 @@ globalThis.TF_SELECTORS = (function () {
       )
       .forEach(function (turn) {
         const body = assistantTurnContent(turn);
-        bucket.push({ el: body.el, role: "assistant", text: body.text });
+        bucket.push({ el: body.el, role: "assistant", text: body.text, roots: body.roots });
       });
 
     // Dedupe overlaps (e.g. an assistant turn that also carries author-role).
@@ -152,6 +153,7 @@ globalThis.TF_SELECTORS = (function () {
         el: item.el,
         role: item.role,
         text: item.text || textOf(item.el),
+        roots: item.roots,
         id: item.el.getAttribute("data-message-id") || "",
       };
     });
@@ -166,7 +168,7 @@ globalThis.TF_SELECTORS = (function () {
       const md = art.querySelector(".markdown, .prose, [class*='markdown']");
       if (md) {
         const body = assistantTurnContent(art);
-        bucket.push({ el: body.el, role: "assistant", text: body.text });
+        bucket.push({ el: body.el, role: "assistant", text: body.text, roots: body.roots });
         return;
       }
       const q = art.querySelector(".whitespace-pre-wrap");
@@ -178,6 +180,7 @@ globalThis.TF_SELECTORS = (function () {
         el: item.el,
         role: item.role,
         text: item.text || textOf(item.el),
+        roots: item.roots,
         id: item.el.getAttribute("data-message-id") || item.el.id || "",
       };
     });
@@ -212,7 +215,8 @@ globalThis.TF_SELECTORS = (function () {
       const body = role === "user"
         ? root.querySelector?.('[data-user-message-bubble="true"], [data-conversation-role="user"]') || root
         : null;
-      const text = role === "user" ? textOf(body) : assistantTurnContent(root).text;
+      const assistant = role === "assistant" ? assistantTurnContent(root) : null;
+      const text = role === "user" ? textOf(body) : assistant.text;
       if (!text) continue;
       const id = unitKey || root.getAttribute("data-turn-key") ||
         root.getAttribute("data-message-id") || "";
@@ -221,7 +225,7 @@ globalThis.TF_SELECTORS = (function () {
       const identity = id || root;
       if (used.has(identity)) continue;
       used.add(identity);
-      out.push({ el: root, role, text, id });
+      out.push({ el: root, role, text, id, roots: assistant?.roots });
     }
     out.sort(posSort);
     return out;
@@ -293,7 +297,8 @@ globalThis.TF_SELECTORS = (function () {
         }
       }
       return out.filter((m) => m && m.text)
-        .map((m) => ({ role: m.role, text: m.text, id: m.id }));
+        .map((m) => ({ role: m.role, text: m.text, id: m.id,
+          ...(m.role === "assistant" && m.el?.nodeType === 1 ? { richRoots: m.roots || [m.el] } : {}) }));
     },
 
     // Which strategy matched — surfaced in diagnostics.

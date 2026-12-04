@@ -116,6 +116,7 @@ globalThis.TF_SELECTORS = (function () {
         out.push({
           role: item.role,
           text: text, // exact visible text — never summarized or rewritten
+          ...(item.role === "assistant" && item.el.nodeType === 1 ? { richRoots: [item.el.querySelector("structured-content-container.model-response-text, .model-response-text, message-content") || item.el] } : {}),
           id: item.el.getAttribute("data-message-id") || item.el.id || "",
         });
       });
