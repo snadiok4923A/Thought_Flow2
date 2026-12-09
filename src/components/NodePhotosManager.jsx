@@ -5,6 +5,9 @@ import { Upload, Trash2, Maximize2, FileImage, ClipboardPaste, Plus, ZoomOut, Zo
 const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhoto }) => {
   const [selectedPhoto, setSelectedPhoto] = useState(null);
   const [localZoom, setLocalZoom] = useState(1);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const enhanced = !!selectedPhoto?.enhancedUrl && !showOriginal;
+  const previewUrl = enhanced ? selectedPhoto.enhancedUrl : selectedPhoto?.url;
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const fileInputRef = useRef(null);
   const previewRef = useRef(null);
@@ -174,6 +177,7 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                     onViewPhoto(img);
                   } else {
                     setNaturalSize(null);
+                    setShowOriginal(false);
                     setLocalZoom(1);
                     setSelectedPhoto(img);
                   }
@@ -182,7 +186,7 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                 title="Click to view image"
               >
                 <img 
-                  src={img.url} 
+                  src={img.enhancedUrl || img.url} 
                   alt="Photo" 
                   className={`w-full h-full ${img.name?.startsWith("Captured diagram") ? "object-contain" : "object-cover"} group-hover:scale-105 transition-transform duration-300 pointer-events-none`}
                 />
@@ -243,7 +247,15 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                 <RotateCcw className="w-3 h-3" />
               </button>
             </div>
-            {naturalSize && <span className="text-[10px] font-mono text-zinc-400" title="Actual saved image pixel dimensions">{naturalSize.width} × {naturalSize.height} px</span>}
+            {selectedPhoto.enhancedUrl && (
+              <button type="button" aria-pressed={enhanced}
+                onClick={() => { setNaturalSize(null); setShowOriginal(value => !value); }}
+                title={enhanced ? "Showing a locally upscaled and sharpened copy; click for original" : "Show the locally enhanced copy"}
+                className="rounded-md border border-purple-500/30 px-2 py-1 text-[10px] text-purple-300 hover:bg-purple-500/15">
+                {enhanced ? "Enhanced" : "Original"}
+              </button>
+            )}
+            {naturalSize && <span className="text-[10px] font-mono text-zinc-400" title={enhanced ? "Upscaled pixel dimensions, not native source resolution" : "Actual saved original pixel dimensions"}>{naturalSize.width} × {naturalSize.height} px{enhanced ? " (upscaled)" : ""}</span>}
             <button
               type="button"
               onClick={() => { setSelectedPhoto(null); setLocalZoom(1); }}
@@ -263,7 +275,9 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
           >
             <div className="flex min-w-full min-h-full w-max h-max p-4 items-center justify-center">
               <img
-                src={selectedPhoto.url}
+                key={previewUrl}
+                src={previewUrl}
+                onError={() => { if(enhanced){setNaturalSize(null);setShowOriginal(true);} }}
                 alt={selectedPhoto.name || "Attached photo"}
                 onLoad={(event) => setNaturalSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
                 style={fit ? { width: fit.width, height: fit.height, maxWidth: 'none', maxHeight: 'none' } : { maxWidth: '100%', maxHeight: '100%' }}
