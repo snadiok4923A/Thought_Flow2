@@ -476,6 +476,23 @@ async function cropDiagramRegion(msg,sender){
   finally{bitmap?.close();diagramBusy=false;}
 }
 
+
+async function captureDiagramElement(msg,sender){
+  const tab=sender.tab;
+  if(!tab?.id||sender.frameId!==0||!diagramHost(sender.url)||sender.url!==tab.url)return {ok:false,reason:"Unsupported AI tab."};
+  const settings=await TFApi.getSettings();
+  if(!settings.captureEnabled)return {ok:false,reason:"Turn AI Capture ON."};
+  const [active]=await chrome.tabs.query({active:true,windowId:tab.windowId});
+  if(active?.id!==tab.id||!(await chrome.windows.get(tab.windowId)).focused)return {ok:false,reason:"Keep the AI tab visible."};
+  const board=await findThoughtFlowTab();
+  if(!board?.id)return {ok:false,reason:"Open ThoughtFlow first."};
+  if(diagramBusy)return {ok:false,reason:"Another screenshot is in progress."};
+  const token=crypto.randomUUID();
+  diagramGrants.set(tab.id,{token,url:tab.url,windowId:tab.windowId,boardId:board.id,expires:Date.now()+5000});
+  // Same crop, focus, board and existing-note checks as the manual workflow.
+  return cropDiagramRegion({...msg,token},sender);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== "string") return;
 
@@ -489,6 +506,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if(msg.type==="TF_CAPTURE_DIAGRAM_ELEMENT"){
+    captureDiagramElement(msg,sender).then(sendResponse).catch(()=>sendResponse({ok:false,reason:"Open the extension icon once on this tab, then retry."}));
+    return true;
+  }
   if(msg.type==="TF_BEGIN_DIAGRAM_CROP"){
     beginDiagramCrop(sender).then(sendResponse).catch(()=>sendResponse({ok:false,reason:"Unable to start selection."}));
     return true;
