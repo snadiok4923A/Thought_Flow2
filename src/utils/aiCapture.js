@@ -278,7 +278,17 @@ export function mergeCapturedPhotos(existing = [], incoming, delivered = []) {
     if(images.some(img=>img.url===url))continue;
     const size=Math.floor(match[2].length*3/4)-(match[2].endsWith("==")?2:match[2].endsWith("=")?1:0);
     const ext=match[1]==="jpeg"?"jpg":match[1];
-    images.push({id:"capture-photo-"+key,name:"Captured "+(typeof item.name === "string" && item.name.startsWith("Captured diagram")?"diagram":"image")+"."+ext,url,size,sizeFormatted:size>=1024?(size/1024).toFixed(1)+" KB":size+" B",date:new Date().toLocaleDateString()});
+    // Enhanced copies remain optional, validated raster data; identity is the
+    // original image so repeated captures never create an extra attachment.
+    let enhancedUrl;
+    const candidate=item?.enhancedUrl;
+    if(typeof candidate==="string" && candidate.length+url.length<=3000000){
+      const enhanced=/^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(candidate);
+      if(enhanced && enhanced[1].length%4===0){
+        try{if(atob(enhanced[1].slice(0,16)).startsWith("\x89PNG\r\n\x1a\n"))enhancedUrl=candidate;}catch{}
+      }
+    }
+    images.push({id:"capture-photo-"+key,name:"Captured "+(typeof item.name === "string" && item.name.startsWith("Captured diagram")?"diagram":"image")+"."+ext,url,...(enhancedUrl?{enhancedUrl}:{}),size,sizeFormatted:size>=1024?(size/1024).toFixed(1)+" KB":size+" B",date:new Date().toLocaleDateString()});
   }
   return {images,photoKeys:[...keys],added:images.length-before};
 }

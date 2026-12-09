@@ -38,7 +38,18 @@ thumbnail.setAttribute("data-original",hiUrl);
 const originalPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([thumbnail]));
 thumbnail.setAttribute("data-original","data:image/png;base64,AAAA");
 const fallbackPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([thumbnail]));
+const enhancedImage=new Image();
+enhancedImage.src=fallbackPhotos[0]?.enhancedUrl||smallUrl;
+await enhancedImage.decode();
+const enhancedStored=mergeCapturedPhotos([],fallbackPhotos);
+const unsafeEnhanced=mergeCapturedPhotos([], [{url:smallUrl,enhancedUrl:"data:image/svg+xml;base64,AAAA"}]);
 const checks={
+  lowResolutionEnhanced:enhancedImage.naturalWidth===960 && enhancedImage.naturalHeight===480,
+  originalUnchanged:fallbackPhotos[0]?.url===smallUrl,
+  noEnhancementOnHD:!originalPhotos[0]?.enhancedUrl,
+  enhancedStored:enhancedStored.images[0]?.enhancedUrl===fallbackPhotos[0]?.enhancedUrl && !!fallbackPhotos[0]?.enhancedUrl,
+  enhancedNotSeparate:enhancedStored.images.length===1,
+  unsafeEnhancedRejected:!unsafeEnhanced.images[0]?.enhancedUrl,
   genuinelySmallPreview:smallPreview,
   explicitOriginalBytes:originalPhotos[0]?.url===hiUrl,
   corruptOriginalFallback:fallbackPhotos[0]?.url===smallUrl,

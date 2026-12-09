@@ -339,6 +339,13 @@
     for(const key of ["data-original","data-full-src","data-original-src","data-fullsize-src","data-hires","data-src"]){
       add(el.getAttribute(key),100000);
     }
+    const imageLink=el.closest?.("a[href]")?.getAttribute("href");
+    if(imageLink){
+      try{
+        const direct=new URL(imageLink,doc.baseURI);
+        if(/\.(?:png|jpe?g|webp)$/i.test(direct.pathname) || /^data:image\/(?:png|jpeg|webp);base64,/i.test(imageLink))add(imageLink,90000);
+      }catch{}
+    }
     const picture=el.parentElement?.localName==="picture"?el.parentElement:null;
     if(picture){
       for(const source of picture.querySelectorAll("source[srcset]")){
@@ -431,12 +438,62 @@
       }catch{}finally{bitmap?.close();}
     });
     try{
-      await Promise.race([Promise.allSettled(work),new Promise(resolve=>{timer=setTimeout(resolve,1050);})]);
+      await Promise.race([Promise.allSettled(work),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]);
     }finally{closed=true;clearTimeout(timer);controller.abort();}
     completed.sort((a,b)=>b.width*b.height-a.width*a.height || Number(!!b.url)-Number(!!a.url));
     const best=completed.shift()||null;
     for(const item of completed)item.bitmap.close();
     return best;
+  }
+
+  function enhancementSize(width,height){
+    if(![width,height].every(n=>Number.isFinite(n)&&n>0))return null;
+    const longest=Math.max(width,height);
+    if(longest>=800)return null;
+    const scale=Math.min(4,1600/longest);
+    return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};
+  }
+
+  function sharpenDiagramPixels(data,width,height){
+    // Bounded unsharp mask on luminance only; preserve colors and alpha.
+    // Radius 2 operates at the enlarged resolution, not on source glyphs.
+    const source=new Uint8ClampedArray(data);
+    const luminance=(i)=>(77*source[i]+150*source[i+1]+29*source[i+2])/256;
+    for(let y=2;y<height-2;y++){
+      for(let x=2;x<width-2;x++){
+        const i=(y*width+x)*4;
+        if(source[i+3]<250)continue;
+        const neighbors=[i-8,i+8,i-width*8,i+width*8];
+        if(neighbors.some(j=>source[j+3]<250))continue;
+        const center=luminance(i);
+        const mean=(luminance(neighbors[0])+luminance(neighbors[1])+luminance(neighbors[2])+luminance(neighbors[3]))/4;
+        const edge=center-mean;
+        if(Math.abs(edge)<3)continue;
+        const correction=Math.max(-28,Math.min(28,edge*0.75));
+        for(let c=0;c<3;c++)data[i+c]=source[i+c]+correction;
+      }
+    }
+    return data;
+  }
+
+  function enhancedPhoto(photo,source,width,height,doc){
+    const size=enhancementSize(width,height);
+    if(!size || !photo?.url)return photo;
+    try{
+      const canvas=doc.createElement("canvas");
+      canvas.width=size.width;canvas.height=size.height;
+      const ctx=canvas.getContext("2d",{willReadFrequently:true});
+      if(!ctx)return photo;
+      ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";
+      ctx.drawImage(source,0,0,size.width,size.height);
+      const pixels=ctx.getImageData(0,0,size.width,size.height);
+      sharpenDiagramPixels(pixels.data,size.width,size.height);
+      ctx.putImageData(pixels,0,0);
+      const url=canvas.toDataURL("image/png");
+      // Combined cap preserves existing per-photo message/storage budget.
+      if(!url.startsWith("data:image/png;base64,")||photo.url.length+url.length>PHOTO_DATA_LIMIT)return photo;
+      return {...photo,enhancedUrl:url};
+    }catch{return photo;}
   }
 
   async function rasterPhoto(item) {
@@ -451,7 +508,7 @@
         original=await bestOriginalPhoto(el);
         if(original?.url){
           const extension=original.mime==="image/jpeg"?"jpg":original.mime==="image/webp"?"webp":"png";
-          return {url:original.url,name:"Captured image."+extension};
+          return enhancedPhoto({url:original.url,name:"Captured image."+extension},original.bitmap,original.width,original.height,doc);
         }
         if(original)image=original.bitmap;
       }
@@ -504,7 +561,8 @@
         }
       }
       if (!/^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url) || url.length>PHOTO_DATA_LIMIT) return null;
-      return { url, name: "Captured " + (tag==="img"?"image":"diagram") + "." + (url.startsWith("data:image/png")?"png":url.startsWith("data:image/jpeg")?"jpg":"webp") };
+      const photo = { url, name: "Captured " + (tag==="img"?"image":"diagram") + "." + (url.startsWith("data:image/png")?"png":url.startsWith("data:image/jpeg")?"jpg":"webp") };
+      return tag==="svg"?photo:enhancedPhoto(photo,canvas,w,h,doc);
     } catch { return null; } // CORS-tainted or unsupported visuals never block text capture.
     finally { if (temporary) URL.revokeObjectURL(temporary); original?.bitmap.close(); }
   }
@@ -515,7 +573,7 @@
       if (photo) photos[index] = photo;
     }).catch(()=>{}));
     let timer;
-    try { await Promise.race([Promise.all(tasks),new Promise(resolve=>{timer=setTimeout(resolve,1600);})]); }
+    try { await Promise.race([Promise.all(tasks),new Promise(resolve=>{timer=setTimeout(resolve,2800);})]); }
     finally { clearTimeout(timer); }
     return photos.filter(Boolean).slice(0,PHOTO_LIMIT);
   }
@@ -1234,5 +1292,5 @@
     tick(); // initial baseline
   }
 
-  globalThis.TFCapture = { start, richAnswer, answerVisuals, captureAnswerPhotos, photoOutputSize, parsePhotoSrcset, photoSourceCandidates, rasterMime };
+  globalThis.TFCapture = { start, richAnswer, answerVisuals, captureAnswerPhotos, photoOutputSize, parsePhotoSrcset, photoSourceCandidates, rasterMime, enhancementSize, sharpenDiagramPixels };
 })();
