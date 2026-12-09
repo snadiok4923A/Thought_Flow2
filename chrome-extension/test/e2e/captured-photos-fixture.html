@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>ThoughtFlow visual attachment regression</title>
+<div id="answer" style="background:#101014;color:white"><p>Diagram of cloud models</p><svg width="320" height="180" viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg"><rect x="10" y="10" width="300" height="160" fill="#302060"/><text x="20" y="80" fill="white" font-size="24">NIST Cloud Model</text></svg><canvas width="240" height="120"></canvas><img id="diagram" width="180" height="120"><svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg><div role="toolbar"><canvas width="240" height="120"></canvas></div></div>
+<canvas id="outside" width="240" height="120"></canvas><pre id="results"></pre>
+<script src="../../content/capture-core.js"></script>
+<script type="module">
+import { mergeCapturedPhotos } from "../../../src/utils/aiCapture.js";
+const answer=document.querySelector("#answer"), c=answer.querySelector("canvas");
+const ctx=c.getContext("2d");ctx.fillStyle="#367acc";ctx.fillRect(0,0,c.width,c.height);
+const img=document.querySelector("#diagram");img.src=c.toDataURL();await img.decode();
+const visuals=globalThis.TFCapture.answerVisuals([answer,answer]);
+const photos=await globalThis.TFCapture.captureAnswerPhotos(visuals);
+const manual={id:"manual",url:"manual"};
+const merged=mergeCapturedPhotos([manual],photos);
+const repeated=mergeCapturedPhotos(merged.images,photos,merged.photoKeys);
+const deleted=mergeCapturedPhotos([manual],photos,merged.photoKeys);
+const invalid=mergeCapturedPhotos([], [{url:"https://example.com/a.png"},{url:"data:image/svg+xml;base64,AAAA"},{url:"data:image/png;base64,AAAA"}]);
+const checks={
+  onlyAnswerVisuals:visuals.length===3,
+  svgRaster:photos.some(p=>p.name.startsWith("Captured diagram")),
+  rasterOnly:photos.length===3&&photos.every(p=>/^data:image\/(png|webp|jpeg);base64,/.test(p.url)),
+  realAttachments:merged.added>=2,
+  manualPreserved:merged.images[0]===manual,
+  duplicatesPrevented:repeated.added===0,
+  deletionRespected:deleted.added===0,
+  invalidRejected:invalid.added===0,
+  noVisuals:globalThis.TFCapture.answerVisuals([]).length===0
+};
+document.documentElement.dataset.testStatus=Object.values(checks).every(Boolean)?"pass":"fail";
+document.querySelector("#results").textContent=JSON.stringify(checks,null,2);
+</script></html>

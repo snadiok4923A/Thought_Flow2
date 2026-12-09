@@ -287,6 +287,8 @@
     let image = el, temporary = null;
     try {
       if (tag === "svg") {
+        // Do not silently lose HTML labels embedded in complex SVG widgets.
+        if (el.querySelector("foreignObject")) return null;
         const markup = safeDiagramSvg(el,item.width,item.height);
         if (markup.length > 500000) return null;
         temporary = URL.createObjectURL(new Blob([markup],{type:"image/svg+xml;charset=utf-8"}));
@@ -327,13 +329,13 @@
 
   async function captureAnswerPhotos(visuals) {
     const photos = [];
-    const tasks = (visuals || []).slice(0,PHOTO_LIMIT).map(item => rasterPhoto(item).then(photo => {
-      if (photo) photos.push(photo);
+    const tasks = (visuals || []).slice(0,PHOTO_LIMIT).map((item,index) => rasterPhoto(item).then(photo => {
+      if (photo) photos[index] = photo;
     }).catch(()=>{}));
     let timer;
     try { await Promise.race([Promise.all(tasks),new Promise(resolve=>{timer=setTimeout(resolve,1600);})]); }
     finally { clearTimeout(timer); }
-    return photos.slice(0,PHOTO_LIMIT);
+    return photos.filter(Boolean).slice(0,PHOTO_LIMIT);
   }
 
   function start(selectors) {
