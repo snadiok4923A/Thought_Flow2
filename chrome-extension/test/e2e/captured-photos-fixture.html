@@ -14,7 +14,15 @@ const merged=mergeCapturedPhotos([manual],photos);
 const repeated=mergeCapturedPhotos(merged.images,photos,merged.photoKeys);
 const deleted=mergeCapturedPhotos([manual],photos,merged.photoKeys);
 const invalid=mergeCapturedPhotos([], [{url:"https://example.com/a.png"},{url:"data:image/svg+xml;base64,AAAA"},{url:"data:image/png;base64,AAAA"}]);
+const bitmapSizes=await Promise.all(photos.map(async photo=>{
+  const image=new Image(); image.src=photo.url; await image.decode();
+  return {width:image.naturalWidth,height:image.naturalHeight};
+}));
 const checks={
+  highResolutionSvg:bitmapSizes[0]?.width===1600 && bitmapSizes[0]?.height===900,
+  canvasNativeSize:bitmapSizes[1]?.width===240 && bitmapSizes[1]?.height===120,
+  imageNativeSize:bitmapSizes[2]?.width===240 && bitmapSizes[2]?.height===120,
+  diagramLossless:photos[0]?.url.startsWith("data:image/png;"),
   onlyAnswerVisuals:visuals.length===3,
   svgRaster:photos.some(p=>p.name.startsWith("Captured diagram")),
   rasterOnly:photos.length===3&&photos.every(p=>/^data:image\/(png|webp|jpeg);base64,/.test(p.url)),

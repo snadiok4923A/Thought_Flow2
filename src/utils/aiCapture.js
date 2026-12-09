@@ -260,7 +260,7 @@ export function mergeCapturedPhotos(existing = [], incoming, delivered = []) {
   if (!Array.isArray(incoming)) return {images,photoKeys:[...keys],added:0};
   for (const item of incoming.slice(0,4)) {
     const url = item?.url;
-    if (typeof url !== "string" || url.length > 700000) continue;
+    if (typeof url !== "string" || url.length > 3000000) continue;
     const match = /^data:image\/(png|webp|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
     if (!match || match[2].length % 4 !== 0) continue;
     // Validate the actual raster magic header, not just the claimed MIME.

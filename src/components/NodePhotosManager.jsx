@@ -1,4 +1,5 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { photoFitSize } from '../utils/photoFitSize';
 import { Upload, Trash2, Maximize2, FileImage, ClipboardPaste, Plus, ZoomOut, ZoomIn, RotateCcw, X } from 'lucide-react';
 
 const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhoto }) => {
@@ -6,6 +7,25 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
   const [localZoom, setLocalZoom] = useState(1);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const fileInputRef = useRef(null);
+  const previewRef = useRef(null);
+  const [naturalSize, setNaturalSize] = useState(null);
+  const [previewSize, setPreviewSize] = useState(null);
+  useEffect(() => {
+    const element = previewRef.current;
+    if (!selectedPhoto || !element) return;
+    const measure = () => setPreviewSize({
+      width: Math.max(1, element.clientWidth - 32),
+      height: Math.max(1, element.clientHeight - 32),
+    });
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(element);
+    window.addEventListener('resize', measure);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [selectedPhoto]);
+  const fit = naturalSize && previewSize
+    ? photoFitSize(naturalSize.width, naturalSize.height, previewSize.width, previewSize.height, localZoom)
+    : null;
 
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -153,6 +173,8 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                   if (onViewPhoto) {
                     onViewPhoto(img);
                   } else {
+                    setNaturalSize(null);
+                    setLocalZoom(1);
                     setSelectedPhoto(img);
                   }
                 }}
@@ -162,7 +184,7 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                 <img 
                   src={img.url} 
                   alt="Photo" 
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 pointer-events-none"
+                  className={`w-full h-full ${img.name?.startsWith("Captured diagram") ? "object-contain" : "object-cover"} group-hover:scale-105 transition-transform duration-300 pointer-events-none`}
                 />
 
                 {/* Dark overlay on hover */}
@@ -202,7 +224,7 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
               <span className="text-[11px] px-2 text-zinc-300 font-mono select-none min-w-[40px] text-center">
-                {Math.round(localZoom * 100)}%
+                {localZoom === 1 ? 'Fit' : `${Math.round(localZoom * 100)}%`}
               </span>
               <button
                 type="button"
@@ -216,7 +238,7 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                 type="button"
                 onClick={() => setLocalZoom(1)}
                 className="p-1 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition-colors cursor-pointer border-l border-zinc-800 ml-0.5"
-                title="Reset Zoom"
+                title="Fit to panel"
               >
                 <RotateCcw className="w-3 h-3" />
               </button>
@@ -231,18 +253,22 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
             </button>
           </div>
           <div 
-            className="flex-grow p-3 flex items-center justify-center overflow-auto bg-zinc-950/80"
+            ref={previewRef}
+            className="flex-1 min-h-0 overflow-auto bg-zinc-950/80"
             onWheel={(e) => {
               e.preventDefault();
               setLocalZoom(z => Math.max(0.25, Math.min(4, Math.round((z + (e.deltaY < 0 ? 0.15 : -0.15)) * 100) / 100)));
             }}
           >
-            <img 
-              src={selectedPhoto.url} 
-              alt="" 
-              style={{ transform: `scale(${localZoom})`, transformOrigin: 'center center', transition: 'transform 0.1s ease-out' }}
-              className="max-h-full max-w-full object-contain rounded-lg shadow-xl pointer-events-none"
-            />
+            <div className="flex min-w-full min-h-full w-max h-max p-4 items-center justify-center">
+              <img
+                src={selectedPhoto.url}
+                alt={selectedPhoto.name || "Attached photo"}
+                onLoad={(event) => setNaturalSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+                style={fit ? { width: fit.width, height: fit.height, maxWidth: 'none', maxHeight: 'none' } : { maxWidth: '100%', maxHeight: '100%' }}
+                className="block shrink-0 object-contain rounded-lg shadow-xl pointer-events-none"
+              />
+            </div>
           </div>
         </div>
       )}
