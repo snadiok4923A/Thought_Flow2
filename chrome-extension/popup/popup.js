@@ -100,7 +100,6 @@ async function detectPlatform() {
   } else if (!on) {
     setStatus("Open a supported AI chat, or use Quick add.");
   }
-  $("diagramCropRow").hidden = !["ChatGPT","Gemini"].includes(name);
   $("platformName").textContent = name;
   $("platformDot").className = "dot " + (on ? "on" : "off");
 }
@@ -356,16 +355,6 @@ async function runDiagnostics() {
 }
 
 $("runDiag").addEventListener("click", runDiagnostics);
-
-$("diagramCropBtn").addEventListener("click",async()=>{
-  const button=$("diagramCropBtn");button.disabled=true;
-  try{
-    const result=await chrome.runtime.sendMessage({type:"TF_BEGIN_DIAGRAM_CROP"});
-    if(result?.ok){window.close();return;}
-    setStatus(result?.reason||"Could not start diagram capture.");
-  }catch{setStatus("Reload the AI tab and try again.");}
-  finally{button.disabled=false;}
-});
 
 // ---- Quick add: works on any AI site (even ones the content script can't read) ----
 $("quickAddBtn").addEventListener("click", async () => {

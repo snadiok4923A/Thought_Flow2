@@ -292,3 +292,9 @@ export function mergeCapturedPhotos(existing = [], incoming, delivered = []) {
   }
   return {images,photoKeys:[...keys],added:images.length-before};
 }
+
+// Use the explicit Start node whenever it has been set. Editor selection is
+// only a default for the first enable; a missing locked node never falls back.
+export function captureStartId(state, selectedId = null) {
+  return state?.startNodeId ?? selectedId ?? null;
+}
