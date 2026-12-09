@@ -56,7 +56,8 @@ import {
   saveAppliedCaptureMap,
   loadDirectTurnLedger,
   saveDirectTurnLedger,
-  decideDirectCapture
+  decideDirectCapture,
+  mergeCapturedPhotos
 } from './utils/aiCapture';
 
 // Content scripts have an isolated JS global; the DOM attribute is shared.
@@ -1677,24 +1678,34 @@ export default function ThoughtFlowApp() {
           ledgerEntry: entry,
           nodeNotes: existingNode ? String(existingNode.notes ?? '') : null,
         });
-        if (decision.action === 'duplicate') {
+        const photoMerge = mergeCapturedPhotos(existingNode?.images, payload.photos, existingNode ? entry?.photoKeys : []);
+        const photoLedger = photoMerge.photoKeys.length ? { photoKeys: photoMerge.photoKeys } : {};
+        if (decision.action === 'duplicate' && !photoMerge.added) {
           ack(requestId, { received: true, created: false, duplicate: true });
           return;
         }
-        if (decision.action === 'update') {
+        if (decision.action === 'duplicate' || decision.action === 'update') {
           // Same conversation turn, longer final answer: update the node the
           // first capture created. Never add a second node for one turn.
           flushPendingTextEditHistory();
           pushSnapshotToUndo(cloneMindMapState(tree, collapsedNodeIds));
-          const updatedTree = updateNodeInTree(tree, existingNode.id, {
-            notes: renderedNote,
-          });
-          ledger[fp] = { nodeId: existingNode.id, question, answer, ...(hasRichAnswer ? { renderedNote } : {}) };
+          // A late visual can attach even if the note has been edited. Never
+          // overwrite the user's text or existing/manual photos.
+          const patch = {
+            ...(decision.action === 'update' ? { notes: renderedNote } : {}),
+            ...(photoMerge.added ? { images: photoMerge.images } : {}),
+          };
+          const updatedTree = updateNodeInTree(tree, existingNode.id, patch);
+          ledger[fp] = decision.action === 'update'
+            ? { nodeId: existingNode.id, question, answer, ...(hasRichAnswer ? { renderedNote } : {}), ...photoLedger }
+            : { ...entry, ...photoLedger };
           saveDirectTurnLedger(ledger);
           treeDataRef.current = updatedTree;
           setTreeData(updatedTree);
-          setActiveNode(prev => prev?.id === existingNode.id && prev.notes === existingNode.notes
-            ? { ...prev, notes: renderedNote } : prev);
+          setActiveNode(prev => prev?.id === existingNode.id
+            ? { ...prev, ...(patch.images ? { images: patch.images } : {}),
+                ...(patch.notes && prev.notes === existingNode.notes ? { notes: patch.notes } : {}) }
+            : prev);
           setHasUnsavedChanges(true);
           console.log(`[AI Capture] Direct node updated with the complete answer: ${existingNode.id}`);
           ack(requestId, { received: true, created: false, updated: true });
@@ -1714,11 +1725,12 @@ export default function ThoughtFlowApp() {
           return;
         }
         newNode.notes = renderedNote;
+        if (photoMerge.added) newNode.images = photoMerge.images;
         // Local dedupe ledger (same as server path) — a retried direct
         // delivery of the same pair never creates a second node.
         appliedMap[fp] = newNode.id;
         saveAppliedCaptureMap(appliedMap);
-        ledger[fp] = { nodeId: newNode.id, question, answer, ...(hasRichAnswer ? { renderedNote } : {}) };
+        ledger[fp] = { nodeId: newNode.id, question, answer, ...(hasRichAnswer ? { renderedNote } : {}), ...photoLedger };
         saveDirectTurnLedger(ledger);
         treeDataRef.current = updatedTree;
         setTreeData(updatedTree);
