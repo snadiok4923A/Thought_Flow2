@@ -1218,6 +1218,7 @@
       state.deliveryAttempts.clear();
       state.completedAt = 0;
       if (!next) {
+        cancelDiagramPicker?.();
         // OFF: forget typed intents so nothing is delivered after the user
         // stopped capture.
         state.liveInputs = [];
@@ -1228,6 +1229,60 @@
         tick();
       }
       return { ok: true, active: next };
+    }
+
+
+    let cancelDiagramPicker=null;
+    function pickDiagramRegion(token){
+      if(!state.sessionActive||!state.settings.captureEnabled||selectors.isStreaming())return {ok:false,reason:"Turn capture ON and wait for the reply."};
+      const conv=selectors.getConversationId()||"";
+      if(conv!==state.convId)return {ok:false,reason:"Open the captured conversation."};
+      const {pairs}=collectPairs(),pair=pairs[pairs.length-1];
+      if(!pair)return {ok:false,reason:"No captured answer found."};
+      const fp=pairFingerprint(selectors.platform,conv,pair);
+      if(!state.sentAnswers.has(fp)||state.inflight.has(fp))return {ok:false,reason:"Capture a new answer first."};
+      cancelDiagramPicker?.();
+      const host=document.createElement("div");
+      Object.assign(host.style,{position:"fixed",inset:"0",zIndex:"2147483647",cursor:"crosshair",touchAction:"none"});
+      const shadow=host.attachShadow({mode:"closed"}),guide=document.createElement("div"),box=document.createElement("div");
+      Object.assign(guide.style,{position:"absolute",top:"10px",left:"50%",transform:"translateX(-50%)",background:"#18181b",color:"#fff",font:"14px system-ui",padding:"10px 14px",border:"1px solid #a855f7",borderRadius:"8px",maxWidth:"90vw",pointerEvents:"none"});
+      guide.textContent="Drag around the actual diagram · attaches to latest captured answer · Esc cancels";
+      Object.assign(box.style,{position:"absolute",border:"2px solid #a855f7",background:"rgba(168,85,247,.12)",boxSizing:"border-box",pointerEvents:"none",display:"none"});
+      shadow.append(guide,box);document.documentElement.append(host);
+      let start=null,closed=false,timer;
+      function clean(){
+        if(closed)return;closed=true;clearTimeout(timer);host.remove();
+        window.removeEventListener("keydown",key,true);window.removeEventListener("resize",clean);
+        document.removeEventListener("visibilitychange",visibility);cancelDiagramPicker=null;
+      }
+      function visibility(){if(document.hidden)clean();}
+      function key(e){if(e.key==="Escape"){e.preventDefault();e.stopPropagation();clean();}}
+      function bounds(e){return {x:Math.min(start.x,e.clientX),y:Math.min(start.y,e.clientY),width:Math.abs(start.x-e.clientX),height:Math.abs(start.y-e.clientY)};}
+      function toast(message){
+        const el=document.createElement("div");el.textContent=message;
+        Object.assign(el.style,{position:"fixed",top:"12px",left:"50%",transform:"translateX(-50%)",zIndex:"2147483647",background:"#18181b",color:"#fff",padding:"12px",border:"1px solid #a855f7",borderRadius:"8px",font:"14px system-ui",maxWidth:"90vw"});
+        document.documentElement.append(el);setTimeout(()=>el.remove(),4500);
+      }
+      host.addEventListener("pointerdown",e=>{if(e.button!==0)return;e.preventDefault();e.stopPropagation();start={x:e.clientX,y:e.clientY};host.setPointerCapture(e.pointerId);});
+      host.addEventListener("pointermove",e=>{if(!start)return;const r=bounds(e);Object.assign(box.style,{display:"block",left:r.x+"px",top:r.y+"px",width:r.width+"px",height:r.height+"px"});});
+      host.addEventListener("pointercancel",clean);
+      host.addEventListener("pointerup",async e=>{
+        if(!start)return;e.preventDefault();e.stopPropagation();
+        const rect=bounds(e),viewport={width:innerWidth,height:innerHeight};
+        clean();if(rect.width<32||rect.height<32){toast("Select a larger diagram area.");return;}
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        if(document.hidden||!state.sessionActive||!state.settings.captureEnabled||(selectors.getConversationId()||"")!==conv){toast("Capture cancelled: page changed.");return;}
+        try{
+          const result=await chrome.runtime.sendMessage({type:"TF_CROP_DIAGRAM_REGION",token,rect,viewport,turn:{
+            source:selectors.platform,conversationId:conv,question:pair.question,answer:pair.answer,
+            messageIds:[pair.qid,pair.aid].filter(Boolean),fingerprint:fp
+          }});
+          toast(result?.ok?(result.duplicate?"Diagram already attached.":"Original diagram attached to Photos."):"Could not attach: "+(result?.reason||"no response"));
+        }catch{toast("Diagram capture failed. Reload the extension.");}
+      });
+      window.addEventListener("keydown",key,true);window.addEventListener("resize",clean);document.addEventListener("visibilitychange",visibility);
+      cancelDiagramPicker=clean;timer=setTimeout(clean,55000);
+      return {ok:true};
     }
 
     function reportReady() {
@@ -1251,6 +1306,9 @@
       globalThis.__tfCaptureSessionListener = true;
       chrome.runtime.onMessage.addListener((message, sender, respond) => {
         if (!message || typeof message.type !== "string") return false;
+        if(message.type==="TF_PICK_DIAGRAM_REGION"){
+          respond?.(pickDiagramRegion(message.token));return false;
+        }
         if (message.type === "TF_CAPTURE_SESSION") {
           respond?.(applySession(message.active));
           return false;
