@@ -183,6 +183,161 @@
     } catch { return ""; }
   }
 
+
+  // Capture only visual content inside the current assistant response. Never
+  // capture the whole tab, fetch arbitrary image URLs, or touch the clipboard.
+  const PHOTO_LIMIT = 4;
+  const PHOTO_DATA_LIMIT = 700000;
+  function answerVisuals(roots) {
+    const found = [];
+    const seen = new Set();
+    const selector = "img, svg, canvas, iframe";
+    function inspect(el, depth = 0) {
+      if (!el || depth > 2 || seen.has(el) || found.length >= PHOTO_LIMIT) return;
+      seen.add(el);
+      if (el.closest?.('[role="toolbar"], .katex, .MathJax, [aria-hidden="true"], .sr-only, [hidden]')) return;
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || rect.width < 120 || rect.height < 80) return;
+      const tag = el.localName;
+      if (tag === "iframe") {
+        // Same-origin documents only. Cross-origin or sandboxed frames are
+        // deliberately inaccessible; do not bypass browser isolation.
+        try {
+          const doc = el.contentDocument;
+          if (doc && /^(?:about:blank|about:srcdoc|https?:)/.test(doc.URL)) {
+            for (const child of doc.querySelectorAll(selector)) inspect(child, depth + 1);
+          }
+        } catch { /* inaccessible frame */ }
+        return;
+      }
+      if (tag === "img" && (!el.complete || !el.naturalWidth || !el.naturalHeight)) return;
+      if (tag === "img" && (el.naturalWidth < 120 || el.naturalHeight < 80)) return;
+      if (tag === "svg" && el.closest?.("button, [role='button']")) return;
+      if (tag === "canvas" && (!el.width || !el.height)) return;
+      // A large SVG may contain smaller decorative SVGs; retain only the outer one.
+      if (tag === "svg" && el.parentElement?.closest("svg")) return;
+      let key;
+      if (tag === "img") key = "img:" + (el.currentSrc || el.src) + ":" + el.naturalWidth + ":" + el.naturalHeight;
+      else if (tag === "svg") key = "svg:" + hash(el.outerHTML || "") + ":" + rect.width + ":" + rect.height;
+      else {
+        try {
+          const sample = el.ownerDocument.createElement("canvas");
+          sample.width = 24; sample.height = 24;
+          sample.getContext("2d").drawImage(el, 0, 0, 24, 24);
+          key = "canvas:" + hash(sample.toDataURL()) + ":" + el.width + ":" + el.height;
+        } catch { return; }
+      }
+      if (found.some(item => item.key === key)) return;
+      found.push({ el, key, tag, width: rect.width, height: rect.height });
+    }
+    for (const root of roots || []) {
+      if (root?.nodeType !== 1) continue;
+      if (root.matches?.(selector)) inspect(root);
+      for (const el of root.querySelectorAll?.(selector) || []) inspect(el);
+    }
+    return found;
+  }
+
+  // Make an inert SVG copy, preserving diagram colors/geometry but rejecting
+  // external resources, scripting, foreignObject and interactive content.
+  function safeDiagramSvg(el, width, height) {
+    const clone = el.cloneNode(true);
+    const originals = [el, ...el.querySelectorAll("*")];
+    const copies = [clone, ...clone.querySelectorAll("*")];
+    const allowed = new Set("svg g path rect circle ellipse line polyline polygon text tspan textpath defs marker lineargradient radialgradient stop clippath mask pattern symbol use title desc".split(" "));
+    const styles = ["fill","fill-opacity","stroke","stroke-width","stroke-opacity","stroke-dasharray","stroke-linecap","stroke-linejoin","opacity","font-family","font-size","font-weight","font-style","text-anchor","dominant-baseline","color","visibility","display","background-color"];
+    for (let i = 0; i < copies.length; i++) {
+      const c = copies[i], original = originals[i];
+      if (!allowed.has(c.localName.toLowerCase())) { c.remove(); continue; }
+      for (const a of Array.from(c.attributes)) {
+        const name = a.name.toLowerCase(), value = a.value.trim();
+        if (name.startsWith("on") || name === "style" || name === "class" || name === "src" ||
+            (name.endsWith("href") && !value.startsWith("#")) ||
+            (/url\s*\(/i.test(value) && !/^url\(["']?#[\w:.-]+["']?\)$/i.test(value))) c.removeAttribute(a.name);
+      }
+      try {
+        const style = original.ownerDocument.defaultView.getComputedStyle(original);
+        for (const k of styles) {
+          const v = style.getPropertyValue(k);
+          if (v && !/url\s*\(|javascript:|expression\s*\(/i.test(v)) c.style.setProperty(k,v);
+        }
+      } catch { /* retain safe presentation attributes */ }
+    }
+    clone.setAttribute("xmlns","http://www.w3.org/2000/svg");
+    clone.setAttribute("width",String(Math.round(width)));
+    clone.setAttribute("height",String(Math.round(height)));
+    if (!clone.hasAttribute("viewBox")) clone.setAttribute("viewBox","0 0 "+width+" "+height);
+    return new XMLSerializer().serializeToString(clone);
+  }
+
+  function decodedImage(url, doc) {
+    return new Promise(resolve => {
+      const img = doc.createElement("img");
+      const done = value => { clearTimeout(timer); img.onload = img.onerror = null; resolve(value); };
+      const timer = setTimeout(() => done(null), 1000);
+      img.onload = () => done(img);
+      img.onerror = () => done(null);
+      img.src = url;
+    });
+  }
+
+  async function rasterPhoto(item) {
+    const {el,tag} = item;
+    const doc = el.ownerDocument;
+    let image = el, temporary = null;
+    try {
+      if (tag === "svg") {
+        // Do not silently lose HTML labels embedded in complex SVG widgets.
+        if (el.querySelector("foreignObject")) return null;
+        const markup = safeDiagramSvg(el,item.width,item.height);
+        if (markup.length > 500000) return null;
+        temporary = URL.createObjectURL(new Blob([markup],{type:"image/svg+xml;charset=utf-8"}));
+        image = await decodedImage(temporary,doc);
+        if (!image) return null;
+      }
+      let w = tag === "img" ? el.naturalWidth : tag === "canvas" ? el.width : item.width;
+      let h = tag === "img" ? el.naturalHeight : tag === "canvas" ? el.height : item.height;
+      const scale = Math.min(1,1600/Math.max(w,h));
+      w = Math.max(1,Math.round(w*scale)); h = Math.max(1,Math.round(h*scale));
+      const canvas = doc.createElement("canvas");
+      canvas.width=w; canvas.height=h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      // Provide a contrasting background for transparent dark/light diagrams.
+      let bg = "transparent";
+      if (tag === "svg" || tag === "canvas") {
+        for (let p=el;p;p=p.parentElement) {
+          const color=doc.defaultView.getComputedStyle(p).backgroundColor;
+          if (color && color!=="transparent" && color!=="rgba(0, 0, 0, 0)") { bg=color; break; }
+        }
+      }
+      if (bg !== "transparent") { ctx.fillStyle=bg; ctx.fillRect(0,0,w,h); }
+      ctx.drawImage(image,0,0,w,h);
+      let url=canvas.toDataURL("image/png");
+      if (url.length>PHOTO_DATA_LIMIT) url=canvas.toDataURL("image/webp",0.86);
+      if (url.length>PHOTO_DATA_LIMIT) {
+        const smaller=doc.createElement("canvas");
+        smaller.width=Math.max(1,Math.round(w*.65)); smaller.height=Math.max(1,Math.round(h*.65));
+        smaller.getContext("2d").drawImage(canvas,0,0,smaller.width,smaller.height);
+        url=smaller.toDataURL("image/webp",0.78);
+      }
+      if (!/^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url) || url.length>PHOTO_DATA_LIMIT) return null;
+      return { url, name: "Captured " + (tag==="img"?"image":"diagram") + "." + (url.startsWith("data:image/png")?"png":url.startsWith("data:image/jpeg")?"jpg":"webp") };
+    } catch { return null; } // CORS-tainted or unsupported visuals never block text capture.
+    finally { if (temporary) URL.revokeObjectURL(temporary); }
+  }
+
+  async function captureAnswerPhotos(visuals) {
+    const photos = [];
+    const tasks = (visuals || []).slice(0,PHOTO_LIMIT).map((item,index) => rasterPhoto(item).then(photo => {
+      if (photo) photos[index] = photo;
+    }).catch(()=>{}));
+    let timer;
+    try { await Promise.race([Promise.all(tasks),new Promise(resolve=>{timer=setTimeout(resolve,1600);})]); }
+    finally { clearTimeout(timer); }
+    return photos.filter(Boolean).slice(0,PHOTO_LIMIT);
+  }
+
   function start(selectors) {
     if (!selectors || typeof selectors.collectMessages !== "function") return;
     if (!selectors.isSupportedPage()) return;
@@ -491,7 +646,7 @@
           const qKey = normalize(m.text).toLowerCase();
           const occurrence = occurrences.get(qKey) || 0;
           occurrences.set(qKey, occurrence + 1);
-          cur = { question: m.text, qid: m.id || "", answer: "", aid: "", qOccurrence: occurrence, richRoots: [] };
+          cur = { question: m.text, qid: m.id || "", answer: "", aid: "", qOccurrence: occurrence, richRoots: [], mediaRoots: [] };
         } else if (m.role === "assistant" && cur) {
           const previous = cur.answer;
           const merged = mergeAssistantText(previous, m.text);
@@ -499,6 +654,7 @@
           if (!previous || merged === m.text && merged !== previous) cur.richRoots = roots.slice();
           else if (merged !== previous) cur.richRoots = [...cur.richRoots, ...roots];
           else if (merged === m.text && !cur.richRoots.length) cur.richRoots = roots.slice();
+          cur.mediaRoots.push(...(Array.isArray(m.mediaRoots) ? m.mediaRoots : roots));
           cur.answer = merged;
           cur.aid = m.id || "";
         }
@@ -530,6 +686,7 @@
       // queues, or definitively rejects) it — otherwise a transient drop
       // (website panel OFF, network blip) would lose the answer forever.
       state.inflight.add(fp);
+      const signature = pair.answerSig;
       const settle = (resp) => {
         state.inflight.delete(fp);
         const err = chrome.runtime.lastError;
@@ -566,7 +723,7 @@
         remember(fp);
         state.deliveryAttempts.delete(fp);
         state.retryAfter.delete(fp);
-        state.sentAnswers.set(fp, hash(normalize(pair.answer) + (pair.answerHtml ? "\u0001" + pair.answerHtml : "")));
+        state.sentAnswers.set(fp, signature || hash(normalize(pair.answer) + (pair.answerHtml ? "\u0001" + pair.answerHtml : "")));
         consumeSubmittedQuestion(pair.question);
         if (resp.queued) dbg("send-ok", "queued (API offline)");
         else if (resp.duplicate) dbg("send-ok", "duplicate");
@@ -584,13 +741,27 @@
         // them from the website session (panel/popup), which owns that state.
       };
       dbg("send", `q=${pair.question.length}c a=${pair.answer.length}c fp=${fp}`);
-      try {
-        chrome.runtime.sendMessage({ type: "TF_TRY_SEND", payload }, settle);
+      const dispatch = () => {
+        if (!state.sessionActive || !state.settings.captureEnabled || state.convId !== convId || !state.liveTurns.has(fp)) {
+          state.inflight.delete(fp);
+          return;
+        }
+        try {
+          chrome.runtime.sendMessage({ type: "TF_TRY_SEND", payload }, settle);
       } catch {
         state.inflight.delete(fp);
         remember(fp);
         dbg("live-drop", "extension reloading — no backlog retry");
-      }
+        }
+      };
+      if (pair.visuals?.length) {
+        // Bounded asynchronous media extraction; the existing text-only path
+        // stays synchronous and inaccessible visuals never prevent capture.
+        captureAnswerPhotos(pair.visuals).then(photos => {
+          if (photos.length) payload.photos = photos;
+          dispatch();
+        }, dispatch);
+      } else dispatch();
     }
 
     function tick() {
@@ -690,7 +861,10 @@
           }
           if (!fpWasLive) state.liveTurns.set(fp, now);
           p.answerHtml = richAnswer(p.richRoots, p.answer, selectors.platform);
-          const answerSig = hash(normalize(p.answer) + (p.answerHtml ? "\u0001" + p.answerHtml : ""));
+          p.visuals = answerVisuals(p.mediaRoots);
+          const visualSig = p.visuals.map(v => v.key).join("\u0001");
+          const answerSig = hash(normalize(p.answer) + (p.answerHtml ? "\u0001" + p.answerHtml : "") + (visualSig ? "\u0002" + visualSig : ""));
+          p.answerSig = answerSig;
           const sentSig = state.sentAnswers.get(fp);
           if (state.seen.has(fp)) {
             // An answer that grew after an earlier capture is the SAME turn,
@@ -878,5 +1052,5 @@
     tick(); // initial baseline
   }
 
-  globalThis.TFCapture = { start, richAnswer };
+  globalThis.TFCapture = { start, richAnswer, answerVisuals, captureAnswerPhotos };
 })();

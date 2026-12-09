@@ -110,6 +110,7 @@ globalThis.TF_SELECTORS = (function () {
         role: role,
         text: body.text,
         roots: body.roots,
+        mediaRoots: role === "assistant" ? [el] : undefined,
         id: el.getAttribute("data-message-id") || "",
       });
     });
@@ -135,7 +136,7 @@ globalThis.TF_SELECTORS = (function () {
       )
       .forEach(function (turn) {
         const body = assistantTurnContent(turn);
-        bucket.push({ el: body.el, role: "assistant", text: body.text, roots: body.roots });
+        bucket.push({ el: body.el, role: "assistant", text: body.text, roots: body.roots, mediaRoots: [turn] });
       });
 
     // Dedupe overlaps (e.g. an assistant turn that also carries author-role).
@@ -154,6 +155,7 @@ globalThis.TF_SELECTORS = (function () {
         role: item.role,
         text: item.text || textOf(item.el),
         roots: item.roots,
+        mediaRoots: item.mediaRoots,
         id: item.el.getAttribute("data-message-id") || "",
       };
     });
@@ -168,7 +170,7 @@ globalThis.TF_SELECTORS = (function () {
       const md = art.querySelector(".markdown, .prose, [class*='markdown']");
       if (md) {
         const body = assistantTurnContent(art);
-        bucket.push({ el: body.el, role: "assistant", text: body.text, roots: body.roots });
+        bucket.push({ el: body.el, role: "assistant", text: body.text, roots: body.roots, mediaRoots: [art] });
         return;
       }
       const q = art.querySelector(".whitespace-pre-wrap");
@@ -181,6 +183,7 @@ globalThis.TF_SELECTORS = (function () {
         role: item.role,
         text: item.text || textOf(item.el),
         roots: item.roots,
+        mediaRoots: item.mediaRoots,
         id: item.el.getAttribute("data-message-id") || item.el.id || "",
       };
     });
@@ -225,7 +228,7 @@ globalThis.TF_SELECTORS = (function () {
       const identity = id || root;
       if (used.has(identity)) continue;
       used.add(identity);
-      out.push({ el: root, role, text, id, roots: assistant?.roots });
+      out.push({ el: root, role, text, id, roots: assistant?.roots, mediaRoots: role === "assistant" ? [root] : undefined });
     }
     out.sort(posSort);
     return out;
@@ -298,7 +301,7 @@ globalThis.TF_SELECTORS = (function () {
       }
       return out.filter((m) => m && m.text)
         .map((m) => ({ role: m.role, text: m.text, id: m.id,
-          ...(m.role === "assistant" && m.el?.nodeType === 1 ? { richRoots: m.roots || [m.el] } : {}) }));
+          ...(m.role === "assistant" && m.el?.nodeType === 1 ? { richRoots: m.roots || [m.el], mediaRoots: m.mediaRoots || m.roots || [m.el] } : {}) }));
     },
 
     // Which strategy matched — surfaced in diagnostics.

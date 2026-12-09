@@ -37,6 +37,7 @@
         text: r.text.trim().slice(0, 120000),
         id: typeof r.id === "string" ? r.id : "",
         ...(Array.isArray(r.richRoots) && r.richRoots.length ? { richRoots: r.richRoots } : {}),
+        ...(Array.isArray(r.mediaRoots) && r.mediaRoots.length ? { mediaRoots: r.mediaRoots } : {}),
       }));
     } catch (error) {
       try {
