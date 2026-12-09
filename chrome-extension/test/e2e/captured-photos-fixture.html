@@ -29,7 +29,19 @@ responsive.src=smallUrl;responsive.srcset=smallUrl+" 240w, "+hiUrl+" 1200w";resp
 document.body.append(responsive);await responsive.decode();
 const highPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([responsive]));
 const savedHigh=new Image();savedHigh.src=highPhotos[0]?.url||smallUrl;await savedHigh.decode();
+// Separate image with a genuinely small loaded source, not a srcset that
+// the browser may itself decide to load at higher resolution.
+const thumbnail=document.createElement("img");thumbnail.width=180;thumbnail.height=90;thumbnail.src=smallUrl;
+document.body.append(thumbnail);await thumbnail.decode();
+const smallPreview=thumbnail.naturalWidth===240;
+thumbnail.setAttribute("data-original",hiUrl);
+const originalPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([thumbnail]));
+thumbnail.setAttribute("data-original","data:image/png;base64,AAAA");
+const fallbackPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([thumbnail]));
 const checks={
+  genuinelySmallPreview:smallPreview,
+  explicitOriginalBytes:originalPhotos[0]?.url===hiUrl,
+  corruptOriginalFallback:fallbackPhotos[0]?.url===smallUrl,
   originalSrcset: savedHigh.naturalWidth===1200 && savedHigh.naturalHeight===600,
   originalBytes: highPhotos[0]?.url===hiUrl,
   highResolutionSvg:bitmapSizes[0]?.width===1600 && bitmapSizes[0]?.height===900,
