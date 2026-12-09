@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const read=p=>fs.readFileSync(new URL(p,import.meta.url),"utf8");
+const core=read("../content/capture-core.js"),bg=read("../background.js");
+const rect=new Function(core.slice(core.indexOf("  function fullDiagramRect("),core.indexOf("  function diagramCandidates("))+"\nreturn fullDiagramRect")();
+const v={width:1200,height:800};
+assert.deepEqual(rect({left:100,top:50,right:700,bottom:450},v),{x:100,y:50,width:600,height:400});
+assert.equal(rect({left:100,top:-10,right:700,bottom:450},v),null);
+assert.equal(rect({left:100,top:50,right:1300,bottom:450},v),null);
+assert.equal(rect({left:100,top:50,right:116,bottom:66},v),null);
+assert.match(core,/e\.isTrusted&&hoveredDiagram/);
+assert.match(core,/state\.sentAnswers\.has\(item\.fp\)/);
+assert.match(bg,/return cropDiagramRegion\(\{\.\.\.msg,token\},sender\)/);
+assert.doesNotMatch(core,/payload\.photos\s*=|captureAnswerPhotos\(/);
+console.log("Hover capture checks passed.");

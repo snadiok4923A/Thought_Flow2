@@ -184,6 +184,58 @@
   }
 
 
+  function fullDiagramRect(rect,viewport){
+    if(!rect||!viewport||![rect.left,rect.top,rect.right,rect.bottom,viewport.width,viewport.height].every(Number.isFinite))return null;
+    const x=rect.left,y=rect.top,width=rect.right-x,height=rect.bottom-y;
+    if(width<120||height<80||x<0||y<0||rect.right>viewport.width||rect.bottom>viewport.height)return null;
+    return {x,y,width,height};
+  }
+
+  function diagramCandidates(roots){
+    const elements=new Set(),out=[];
+    const selector="img,svg,canvas,iframe,[role='img']";
+    for(const root of roots||[]){
+      if(root?.nodeType!==1||!root.isConnected)continue;
+      if(root.matches(selector))elements.add(root);
+      for(const el of root.querySelectorAll(selector))elements.add(el);
+    }
+    for(const el of elements){
+      if(el.closest("button,[role='button'] svg,[role='toolbar'],[hidden],[aria-hidden='true'],.katex,.MathJax,.sr-only,table"))continue;
+      if(el.localName==="img"&&(!el.complete||!el.naturalWidth||!el.naturalHeight))continue;
+      if(el.localName==="canvas"&&(!el.width||!el.height))continue;
+      const rect=el.getBoundingClientRect();
+      if(rect.width<120||rect.height<80)continue;
+      const css=el.ownerDocument.defaultView.getComputedStyle(el);
+      if(css.visibility==="hidden"||css.display==="none"||Number(css.opacity)===0)continue;
+      out.push(el);
+      if(out.length>=80)break;
+    }
+    // Prefer the outer explicitly visual element when it encloses other media.
+    return out.filter(el=>!out.some(other=>other!==el&&other.contains(el)));
+  }
+
+  function visibleDiagramRect(el){
+    if(!el?.isConnected)return null;
+    const doc=el.ownerDocument,win=doc.defaultView;
+    const box=el.getBoundingClientRect(),r=fullDiagramRect(box,{width:win.innerWidth,height:win.innerHeight});
+    if(!r)return null;
+    for(let p=el.parentElement;p&&p!==doc.documentElement;p=p.parentElement){
+      const style=win.getComputedStyle(p);
+      const clipX=/hidden|clip|scroll|auto/.test(style.overflowX),clipY=/hidden|clip|scroll|auto/.test(style.overflowY);
+      if(clipX||clipY){
+        const b=p.getBoundingClientRect(),left=b.left+p.clientLeft,top=b.top+p.clientTop;
+        if(clipX&&(box.left<left-1||box.right>left+p.clientWidth+1))return null;
+        if(clipY&&(box.top<top-1||box.bottom>top+p.clientHeight+1))return null;
+      }
+    }
+    // Avoid an obscured visual (composer, modal, another overlay, etc.).
+    for(const [fx,fy] of [[.5,.5],[.08,.08],[.92,.08],[.08,.92],[.92,.92]]){
+      const hit=doc.elementFromPoint(r.x+r.width*fx,r.y+r.height*fy);
+      if(!hit||!(el===hit||el.contains(hit)))return null;
+    }
+    return r;
+  }
+
   function start(selectors) {
     if (!selectors || typeof selectors.collectMessages !== "function") return;
     if (!selectors.isSupportedPage()) return;
@@ -245,7 +297,10 @@
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "sync") return;
       const before = state.settings.captureEnabled;
-      if (changes.captureEnabled) state.settings.captureEnabled = changes.captureEnabled.newValue;
+      if (changes.captureEnabled) {
+        state.settings.captureEnabled = changes.captureEnabled.newValue;
+        if(!state.settings.captureEnabled)hideDiagramControls();
+      }
       if (changes.stabilityMs) state.settings.stabilityMs = changes.stabilityMs.newValue || DEFAULT_STABILITY_MS;
       if (changes.retryCooldownMs)
         state.settings.retryCooldownMs = changes.retryCooldownMs.newValue || SEND_RETRY_COOLDOWN_MS;
@@ -492,7 +547,7 @@
           const qKey = normalize(m.text).toLowerCase();
           const occurrence = occurrences.get(qKey) || 0;
           occurrences.set(qKey, occurrence + 1);
-          cur = { question: m.text, qid: m.id || "", answer: "", aid: "", qOccurrence: occurrence, richRoots: [] };
+          cur = { question: m.text, qid: m.id || "", answer: "", aid: "", qOccurrence: occurrence, richRoots: [], visualRoots: [] };
         } else if (m.role === "assistant" && cur) {
           const previous = cur.answer;
           const merged = mergeAssistantText(previous, m.text);
@@ -500,6 +555,7 @@
           if (!previous || merged === m.text && merged !== previous) cur.richRoots = roots.slice();
           else if (merged !== previous) cur.richRoots = [...cur.richRoots, ...roots];
           else if (merged === m.text && !cur.richRoots.length) cur.richRoots = roots.slice();
+          cur.visualRoots.push(...(Array.isArray(m.mediaRoots) ? m.mediaRoots : roots));
           cur.answer = merged;
           cur.aid = m.id || "";
         }
@@ -630,6 +686,7 @@
         }
 
         const { pairs, msgCount } = collectPairs();
+        updateDiagramControls(pairs, convId);
         const streaming = selectors.isStreaming();
         // Completion detection: a true → false transition is the platform
         // saying "this answer is finished". Recorded so the settle window can
@@ -817,6 +874,7 @@
       state.completedAt = 0;
       if (!next) {
         cancelDiagramPicker?.();
+        hideDiagramControls();
         // OFF: forget typed intents so nothing is delivered after the user
         // stopped capture.
         state.liveInputs = [];
@@ -840,6 +898,7 @@
       const fp=pairFingerprint(selectors.platform,conv,pair);
       if(!state.sentAnswers.has(fp)||state.inflight.has(fp))return {ok:false,reason:"Capture a new answer first."};
       cancelDiagramPicker?.();
+      if(diagramUI)diagramUI.host.style.display="none";
       const host=document.createElement("div");
       Object.assign(host.style,{position:"fixed",inset:"0",zIndex:"2147483647",cursor:"crosshair",touchAction:"none"});
       const shadow=host.attachShadow({mode:"closed"}),guide=document.createElement("div"),box=document.createElement("div");
@@ -852,6 +911,8 @@
         if(closed)return;closed=true;clearTimeout(timer);host.remove();
         window.removeEventListener("keydown",key,true);window.removeEventListener("resize",clean);
         document.removeEventListener("visibilitychange",visibility);cancelDiagramPicker=null;
+        // Keep controls out of the screenshot until the explicit crop completes.
+        if(diagramUI)diagramUI.host.style.display="";
       }
       function visibility(){if(document.hidden)clean();}
       function key(e){if(e.key==="Escape"){e.preventDefault();e.stopPropagation();clean();}}
@@ -868,8 +929,9 @@
         if(!start)return;e.preventDefault();e.stopPropagation();
         const rect=bounds(e),viewport={width:innerWidth,height:innerHeight};
         clean();if(rect.width<32||rect.height<32){toast("Select a larger diagram area.");return;}
+        if(diagramUI)diagramUI.host.style.display="none";
         await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-        if(document.hidden||!state.sessionActive||!state.settings.captureEnabled||(selectors.getConversationId()||"")!==conv){toast("Capture cancelled: page changed.");return;}
+        if(document.hidden||!state.sessionActive||!state.settings.captureEnabled||(selectors.getConversationId()||"")!==conv){if(diagramUI)diagramUI.host.style.display="";toast("Capture cancelled: page changed.");return;}
         try{
           const result=await chrome.runtime.sendMessage({type:"TF_CROP_DIAGRAM_REGION",token,rect,viewport,turn:{
             source:selectors.platform,conversationId:conv,question:pair.question,answer:pair.answer,
@@ -877,10 +939,143 @@
           }});
           toast(result?.ok?(result.duplicate?"Diagram already attached.":"Original diagram attached to Photos."):"Could not attach: "+(result?.reason||"no response"));
         }catch{toast("Diagram capture failed. Reload the extension.");}
+        finally{if(diagramUI)diagramUI.host.style.display="";}
       });
       window.addEventListener("keydown",key,true);window.addEventListener("resize",clean);document.addEventListener("visibilitychange",visibility);
       cancelDiagramPicker=clean;timer=setTimeout(clean,55000);
       return {ok:true};
+    }
+
+
+    // Detection is read-only. Screenshots happen ONLY after a trusted click.
+    // Closed shadow root isolates our UI from provider styling and scan mutations.
+    let diagramUI=null, diagramItems=[], hoveredDiagram=null, diagramBusyLocal=false, captureNotice="";
+    const capturedVisuals=new WeakMap();
+    const supportsDiagramControls=()=>["chatgpt","gemini"].includes(selectors.platform);
+    function hideDiagramControls(){
+      diagramItems=[];hoveredDiagram=null;
+      if(diagramUI){diagramUI.host.remove();diagramUI=null;}
+    }
+    function setDiagramNotice(message){
+      captureNotice=message;
+      if(diagramUI)diagramUI.status.textContent=message;
+    }
+    function ensureDiagramControls(){
+      if(diagramUI)return diagramUI;
+      const host=document.createElement("div");
+      Object.assign(host.style,{position:"fixed",inset:"0",zIndex:"2147483646",pointerEvents:"none"});
+      const shadow=host.attachShadow({mode:"closed"});
+      const style=document.createElement("style");
+      style.textContent="button{font:600 12px system-ui;border:1px solid #8056b7;border-radius:9px;background:#21162d;color:#efe4ff;padding:8px 12px;cursor:pointer;pointer-events:auto;box-shadow:0 2px 12px #0005} button:focus-visible{outline:2px solid white} button:disabled{cursor:wait;opacity:.6}.glow{background:#731ccc;animation:tfPulse 1.8s ease-in-out infinite}@keyframes tfPulse{50%{box-shadow:0 0 15px #b16aff}}@media(prefers-reduced-motion:reduce){.glow{animation:none;box-shadow:0 0 12px #b16aff}}";
+      const floating=document.createElement("button");floating.type="button";floating.textContent="Capture";
+      floating.title="Capture a visible diagram; hover over a diagram to select it";
+      Object.assign(floating.style,{position:"absolute",right:"18px",bottom:"140px"});
+      const outline=document.createElement("div");
+      Object.assign(outline.style,{position:"absolute",border:"2px solid #a855f7",borderRadius:"7px",boxSizing:"border-box",display:"none",pointerEvents:"none"});
+      const button=document.createElement("button");button.type="button";button.textContent="Capture diagram";
+      Object.assign(button.style,{position:"absolute",display:"none"});
+      const status=document.createElement("div");
+      Object.assign(status.style,{position:"absolute",right:"18px",bottom:"183px",maxWidth:"270px",background:"#21162d",color:"#f3e8ff",font:"12px system-ui",borderRadius:"6px",padding:"0",pointerEvents:"none"});
+      status.setAttribute("role","status");status.textContent=captureNotice;
+      shadow.append(style,outline,button,floating,status);
+      document.documentElement.append(host);
+      diagramUI={host,floating,outline,button,status};
+      button.addEventListener("click",e=>{if(e.isTrusted&&hoveredDiagram)captureDiagramElement(hoveredDiagram);});
+      floating.addEventListener("click",e=>{
+        if(!e.isTrusted||diagramBusyLocal)return;
+        const choices=diagramItems.filter(item=>isDiagramReady(item)&&!wasDiagramCaptured(item)&&visibleDiagramRect(item.el));
+        if(choices.length===1)captureDiagramElement(choices[0]);
+        else setDiagramNotice(choices.length>1?"Hover over the diagram you want and click its Capture button.":"Open the whole diagram and wait for its note. For other visuals, use the extension's drag capture.");
+      });
+      return diagramUI;
+    }
+    function isDiagramReady(item){
+      return item.conv===state.convId&&state.sentAnswers.has(item.fp)&&!state.inflight.has(item.fp);
+    }
+    function visualIdentity(item){
+      const el=item.el;
+      return item.fp+"|"+(el.localName==="img"?el.currentSrc||el.src:el.localName==="svg"?el.outerHTML:el.localName);
+    }
+    function wasDiagramCaptured(item){return capturedVisuals.get(item.el)===visualIdentity(item);}
+    function updateDiagramControls(pairs,conv){
+      if(!supportsDiagramControls())return;
+      if(!state.sessionActive||!state.settings.captureEnabled||document.hidden){hideDiagramControls();return;}
+      const ui=ensureDiagramControls(),items=[],seen=new Set();
+      // Limit geometry scanning to the latest few answers and those actually
+      // delivered in the current live session. No image bytes are read.
+      for(const p of pairs.slice(-12)){
+        const fp=pairFingerprint(selectors.platform,conv,p);
+        if(!state.sentAnswers.has(fp)&&p!==pairs[pairs.length-1])continue;
+        for(const el of diagramCandidates(p.visualRoots)){
+          if(seen.has(el))continue;seen.add(el);
+          items.push({el,fp,conv,pair:p});
+        }
+      }
+      diagramItems=items;
+      if(hoveredDiagram){
+        hoveredDiagram=items.find(i=>i.el===hoveredDiagram.el&&i.fp===hoveredDiagram.fp)||null;
+        paintDiagramHover();
+      }
+      ui.floating.classList.toggle("glow",!diagramBusyLocal&&items.some(i=>!wasDiagramCaptured(i)&&visibleDiagramRect(i.el)));
+    }
+    function paintDiagramHover(){
+      if(!diagramUI)return;
+      const {outline,button}=diagramUI;
+      const item=hoveredDiagram;
+      // Hide our capture control during hit-testing so it cannot obscure the target.
+      button.style.display="none";
+      const r=item&&!diagramBusyLocal&&!cancelDiagramPicker&&visibleDiagramRect(item.el);
+      if(!r){outline.style.display="none";return;}
+      Object.assign(outline.style,{display:"block",left:r.x+"px",top:r.y+"px",width:r.width+"px",height:r.height+"px"});
+      Object.assign(button.style,{display:"block",left:Math.max(4,r.x+r.width-138)+"px",top:Math.max(4,r.y-34)+"px"});
+      button.disabled=!isDiagramReady(item);
+      button.textContent=isDiagramReady(item)?"Capture diagram":"Waiting for note";
+    }
+    async function captureDiagramElement(item){
+      if(diagramBusyLocal||cancelDiagramPicker||!state.sessionActive||!state.settings.captureEnabled||!isDiagramReady(item))return;
+      if(selectors.isStreaming()){setDiagramNotice("Wait for the answer to finish.");return;}
+      if((selectors.getConversationId()||"")!==item.conv)return;
+      const ui=diagramUI;
+      if(!ui)return;
+      diagramBusyLocal=true;
+      ui.host.style.display="none";
+      try{
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const rect=visibleDiagramRect(item.el);
+        if(!rect||document.hidden||!state.sessionActive||!state.settings.captureEnabled||(selectors.getConversationId()||"")!==item.conv){
+          setDiagramNotice("Show the entire unobstructed diagram first, or use drag capture.");return;
+        }
+        const p=item.pair;
+        const result=await chrome.runtime.sendMessage({type:"TF_CAPTURE_DIAGRAM_ELEMENT",rect,viewport:{width:innerWidth,height:innerHeight},turn:{
+          source:selectors.platform,conversationId:item.conv,question:p.question,answer:p.answer,messageIds:[p.qid,p.aid].filter(Boolean),fingerprint:item.fp
+        }});
+        if(result?.ok){
+          capturedVisuals.set(item.el,visualIdentity(item));
+          setDiagramNotice(result.duplicate?"Already attached.":"Diagram saved to Photos.");
+        }else setDiagramNotice(result?.reason||"Capture failed. Open the extension icon once to grant tab access, then try again.");
+      }catch{setDiagramNotice("Capture failed. Open the extension icon on this tab, then retry.");}
+      finally{
+        diagramBusyLocal=false;
+        if(diagramUI===ui){
+          ui.host.style.display="";
+          hoveredDiagram=null;
+          paintDiagramHover();
+          ui.floating.classList.toggle("glow",diagramItems.some(i=>!wasDiagramCaptured(i)&&visibleDiagramRect(i.el)));
+        }
+      }
+    }
+    if(supportsDiagramControls()&&document.addEventListener){
+      document.addEventListener("pointermove",e=>{
+        if(!diagramUI||diagramBusyLocal||cancelDiagramPicker||!e.isTrusted)return;
+        if(e.target===diagramUI.host)return; // moving onto the capture badge
+        const next=diagramItems.find(item=>item.el===e.target||item.el.contains(e.target))||null;
+        if(next===hoveredDiagram)return;
+        hoveredDiagram=next;paintDiagramHover();
+      },true);
+      const clearHover=()=>{hoveredDiagram=null;paintDiagramHover();};
+      window.addEventListener("scroll",clearHover,true);
+      window.addEventListener("resize",clearHover);
+      document.addEventListener("visibilitychange",()=>{if(document.hidden)hideDiagramControls();});
     }
 
     function reportReady() {
@@ -948,5 +1143,5 @@
     tick(); // initial baseline
   }
 
-  globalThis.TFCapture = { start, richAnswer };
+  globalThis.TFCapture = { start, richAnswer, fullDiagramRect, diagramCandidates };
 })();
