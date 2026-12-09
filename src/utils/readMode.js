@@ -16,11 +16,15 @@ export function readNavigationDirection(event){
   return event.key==="ArrowLeft"?"previous":event.key==="ArrowRight"?"next":null;
 }
 
-export function noteZoomDirection(event){
-  if(event.defaultPrevented||event.isComposing||!event.ctrlKey||event.altKey||event.metaKey)return null;
-  if(event.key==="+"||event.key==="="||event.code==="Equal"||event.code==="NumpadAdd")return 1;
-  if(event.key==="-"||event.key==="_"||event.code==="Minus"||event.code==="NumpadSubtract")return -1;
-  return null;
+export function noteWheelZoomDirection(event){
+  if(event.defaultPrevented||!event.ctrlKey||event.altKey||event.metaKey||!Number.isFinite(event.deltaY)||event.deltaY===0)return null;
+  return event.deltaY<0?1:-1;
+}
+
+export function clampNotesPanelWidth(width,viewportWidth,previewRightEdge=0){
+  const max=Math.max(0,Math.min(Math.floor(viewportWidth*.6),viewportWidth-Math.max(0,previewRightEdge)));
+  const min=Math.min(280,max);
+  return Math.max(min,Math.min(max,Math.round(width)));
 }
 
 export function stepNoteZoom(current,direction){
