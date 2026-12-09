@@ -33,6 +33,7 @@ import { computeFormattedGroupPositions } from './utils/layoutUtils';
 import { formatFileSize, readClipboardAsFiles } from './utils/fileUtils';
 import { calculateConnectorPath } from './utils/geometryUtils';
 import RichTextEditor from './components/RichTextEditor';
+import { readSiblingNavigation, readNavigationDirection } from './utils/readMode';
 import NodePhotosManager from './components/NodePhotosManager';
 import FloatingMediaWindow from './components/FloatingMediaWindow';
 import PdfViewer from './components/PdfViewer';
@@ -126,6 +127,8 @@ export default function ThoughtFlowApp() {
   const [inputText, setInputText] = useState('');
   const [treeData, setTreeData] = useState(null);
   const [activeNode, setActiveNode] = useState(null);
+  // Keep notes zoom across keyed editor remounts and mode switches.
+  const [noteZoom, setNoteZoom] = useState(1);
   const [newThoughtText, setNewThoughtText] = useState('');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
@@ -2130,6 +2133,24 @@ export default function ThoughtFlowApp() {
     }
   };
 
+  const readNavigation = useMemo(() => readSiblingNavigation(
+    isReadMode && activeNode && treeData ? findParentNode(treeData, activeNode.id) : null,
+    activeNode?.id
+  ), [isReadMode, treeData, activeNode?.id]);
+
+  const navigateReadNote = (direction) => {
+    if (!isReadMode || selectedNodeIds.size > 1 || !isSidebarOpen) return;
+    if (showClearWarningModal || showImportWarningModal || nodeToDelete || importError) return;
+    const node = readNavigation[direction];
+    if (!node) return;
+    flushPendingTextEditHistory();
+    const emptySet = new Set();
+    selectedNodeIdsRef.current = emptySet;
+    setSelectedNodeIds(emptySet);
+    setActiveNode(node);
+    setActiveSection('inspector');
+  };
+
   const handleOpenMediaTab = (node, tabType) => {
     setActiveNode(node);
     setActiveSection('inspector');
@@ -2588,7 +2609,18 @@ export default function ThoughtFlowApp() {
         activeEl.closest('[contenteditable="true"]') ||
         activeEl.closest('input, textarea')
       );
-      if (isTyping) return;
+      if (isTyping || e.target?.isContentEditable || e.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+
+      if (isReadMode && isSidebarOpen && activeNode && selectedNodeIds.size <= 1 &&
+          !showClearWarningModal && !showImportWarningModal && !nodeToDelete && !importError &&
+          !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        const direction = readNavigationDirection(e);
+        if (direction) {
+          e.preventDefault();
+          navigateReadNote(direction);
+          return;
+        }
+      }
 
       // Keyboard Delete shortcut: delete selected node(s) in Normal Mode only
       if (e.key === 'Delete' || e.code === 'Delete') {
@@ -2691,7 +2723,7 @@ export default function ThoughtFlowApp() {
     };
     window.addEventListener('keydown', handleShortcuts);
     return () => window.removeEventListener('keydown', handleShortcuts);
-  }, [importedFiles, isSidebarOpen, activeNode, treeData, isReadMode, selectedNodeIds, handleDeleteNode, handleBulkDeleteNodes, handleUndo, handleRedo, toggleReadMode, handleZoomIn, handleZoomOut, showClearWarningModal, showImportWarningModal, nodeToDelete, importError]);
+  }, [importedFiles, isSidebarOpen, activeNode, treeData, isReadMode, selectedNodeIds, handleDeleteNode, handleBulkDeleteNodes, handleUndo, handleRedo, toggleReadMode, handleZoomIn, handleZoomOut, showClearWarningModal, showImportWarningModal, nodeToDelete, importError, readNavigation]);
 
 
 
@@ -4165,12 +4197,35 @@ export default function ThoughtFlowApp() {
                 </div>
               )}
 
+              {isReadMode && (
+                <nav aria-label="Read Mode note navigation" className="flex shrink-0 items-center justify-between gap-2 px-4 py-2 border-b border-zinc-800 bg-zinc-900/60">
+                  <button type="button" disabled={!readNavigation.previous}
+                    onClick={() => navigateReadNote('previous')}
+                    title={readNavigation.previous ? `Previous: ${readNavigation.previous.text || 'Untitled'} (Left Arrow)` : 'First note'}
+                    aria-keyshortcuts="ArrowLeft"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:border-purple-500/50 disabled:opacity-30 disabled:cursor-not-allowed">
+                    <ChevronLeft className="w-4 h-4 text-purple-400" /> Previous
+                  </button>
+                  <span aria-live="polite" className="text-xs font-mono text-zinc-400 tabular-nums" title="Position among sibling notes">{readNavigation.index + 1} / {readNavigation.total}</span>
+                  <button type="button" disabled={!readNavigation.next}
+                    onClick={() => navigateReadNote('next')}
+                    title={readNavigation.next ? `Next: ${readNavigation.next.text || 'Untitled'} (Right Arrow)` : 'Last note'}
+                    aria-keyshortcuts="ArrowRight"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:border-purple-500/50 disabled:opacity-30 disabled:cursor-not-allowed">
+                    Next <ChevronRight className="w-4 h-4 text-purple-400" />
+                  </button>
+                </nav>
+              )}
+
               {/* Sidebar Content (Preserves Notes and Photos Preview state across tab switches) */}
               <div className="grow p-4 overflow-hidden relative">
                 <div className={`w-full h-full flex-col ${isReadMode || sidebarTab === 'notes' ? 'flex' : 'hidden'}`}>
                   <RichTextEditor 
                     key={`notes-${activeNode.id}`} 
                     initialContent={activeNode.notes}
+                    noteZoom={noteZoom}
+                    onZoomChange={setNoteZoom}
+                    zoomShortcutsEnabled={isSidebarOpen && (isReadMode || sidebarTab === 'notes') && !showClearWarningModal && !showImportWarningModal && !nodeToDelete && !importError}
                     onChange={(content) => handleUpdateNode({ notes: content })}
                   />
                 </div>

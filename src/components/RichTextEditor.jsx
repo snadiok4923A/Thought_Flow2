@@ -1,10 +1,23 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Bold, Italic, List, ZoomIn, ZoomOut } from 'lucide-react';
 import { hasTextContent } from '../utils/treeUtils';
-const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0 }) => {
+import { noteZoomDirection, stepNoteZoom } from '../utils/readMode';
+const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0, noteZoom = 1, onZoomChange, zoomShortcutsEnabled = false }) => {
+  const panelRef = useRef(null);
   const editorRef = useRef(null);
   const lastForceSyncKeyRef = useRef(forceSyncKey);
-  const [noteZoom, setNoteZoom] = useState(1);
+  useEffect(() => {
+    if (!zoomShortcutsEnabled || !onZoomChange) return;
+    const onKeyDown = event => {
+      if (!panelRef.current?.matches(':hover') || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const direction = noteZoomDirection(event);
+      if (direction === null) return;
+      event.preventDefault();
+      onZoomChange(previous => stepNoteZoom(previous, direction));
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [zoomShortcutsEnabled, onZoomChange]);
 
   useEffect(() => {
     if (editorRef.current) {
@@ -41,19 +54,19 @@ const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0 }) => {
   };
 
   const handleZoomIn = () => {
-    setNoteZoom(prev => Math.min(2.5, +(prev + 0.15).toFixed(2)));
+    onZoomChange?.(previous => stepNoteZoom(previous, 1));
   };
 
   const handleZoomOut = () => {
-    setNoteZoom(prev => Math.max(0.6, +(prev - 0.15).toFixed(2)));
+    onZoomChange?.(previous => stepNoteZoom(previous, -1));
   };
 
   const handleZoomReset = () => {
-    setNoteZoom(1);
+    onZoomChange?.(1);
   };
 
   return (
-    <div className="flex flex-col h-full border border-zinc-800 rounded-xl overflow-hidden bg-zinc-900/50">
+    <div ref={panelRef} className="flex flex-col h-full border border-zinc-800 rounded-xl overflow-hidden bg-zinc-900/50">
       {/* Top Toolbar */}
       <div className="flex items-center justify-between p-2 border-b border-zinc-800 bg-zinc-900">
         <div className="flex items-center gap-1">
@@ -91,7 +104,7 @@ const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0 }) => {
             type="button"
             onClick={handleZoomOut}
             className="p-1 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition-colors cursor-pointer"
-            title="Zoom Out Notes"
+            title="Zoom Out Notes (Ctrl + - while hovering)"
           >
             <ZoomOut size={14} />
           </button>
@@ -107,7 +120,7 @@ const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0 }) => {
             type="button"
             onClick={handleZoomIn}
             className="p-1 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition-colors cursor-pointer"
-            title="Zoom In Notes"
+            title="Zoom In Notes (Ctrl + + while hovering)"
           >
             <ZoomIn size={14} />
           </button>
