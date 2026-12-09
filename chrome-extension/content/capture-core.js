@@ -686,7 +686,11 @@
         }
 
         const { pairs, msgCount } = collectPairs();
-        updateDiagramControls(pairs, convId);
+        try { updateDiagramControls(pairs, convId); } catch (error) {
+          // Visual detection must never interrupt automatic text capture.
+          hideDiagramControls();
+          dbg("diagram-ui-error", error?.message || "visual controls unavailable");
+        }
         const streaming = selectors.isStreaming();
         // Completion detection: a true → false transition is the platform
         // saying "this answer is finished". Recorded so the settle window can
@@ -890,6 +894,7 @@
 
     let cancelDiagramPicker=null;
     function pickDiagramRegion(token){
+      if(diagramBusyLocal)return {ok:false,reason:"A diagram capture is in progress."};
       if(!state.sessionActive||!state.settings.captureEnabled||selectors.isStreaming())return {ok:false,reason:"Turn capture ON and wait for the reply."};
       const conv=selectors.getConversationId()||"";
       if(conv!==state.convId)return {ok:false,reason:"Open the captured conversation."};
@@ -949,7 +954,7 @@
 
     // Detection is read-only. Screenshots happen ONLY after a trusted click.
     // Closed shadow root isolates our UI from provider styling and scan mutations.
-    let diagramUI=null, diagramItems=[], hoveredDiagram=null, diagramBusyLocal=false, captureNotice="";
+    let diagramUI=null, diagramItems=[], hoveredDiagram=null, diagramBusyLocal=false, captureNotice="", noticeTimer=null;
     const capturedVisuals=new WeakMap();
     const supportsDiagramControls=()=>["chatgpt","gemini"].includes(selectors.platform);
     function hideDiagramControls(){
@@ -958,7 +963,9 @@
     }
     function setDiagramNotice(message){
       captureNotice=message;
-      if(diagramUI)diagramUI.status.textContent=message;
+      if(diagramUI){diagramUI.status.textContent=message;diagramUI.status.style.padding=message?"8px":"0";}
+      clearTimeout(noticeTimer);
+      if(message)noticeTimer=setTimeout(()=>{captureNotice="";if(diagramUI){diagramUI.status.textContent="";diagramUI.status.style.padding="0";}},5000);
     }
     function ensureDiagramControls(){
       if(diagramUI)return diagramUI;
@@ -983,11 +990,16 @@
       button.addEventListener("click",e=>{if(e.isTrusted&&hoveredDiagram)captureDiagramElement(hoveredDiagram);});
       floating.addEventListener("click",e=>{
         if(!e.isTrusted||diagramBusyLocal)return;
-        const choices=diagramItems.filter(item=>isDiagramReady(item)&&!wasDiagramCaptured(item)&&visibleDiagramRect(item.el));
+        const choices=diagramItems.filter(item=>isDiagramReady(item)&&!wasDiagramCaptured(item)&&diagramRect(item));
         if(choices.length===1)captureDiagramElement(choices[0]);
         else setDiagramNotice(choices.length>1?"Hover over the diagram you want and click its Capture button.":"Open the whole diagram and wait for its note. For other visuals, use the extension's drag capture.");
       });
       return diagramUI;
+    }
+    function diagramRect(item){
+      const ui=diagramUI,old=ui?.host.style.display;
+      if(ui)ui.host.style.display="none";
+      try{return visibleDiagramRect(item.el);}finally{if(ui)ui.host.style.display=old;}
     }
     function isDiagramReady(item){
       return item.conv===state.convId&&state.sentAnswers.has(item.fp)&&!state.inflight.has(item.fp);
@@ -998,7 +1010,7 @@
     }
     function wasDiagramCaptured(item){return capturedVisuals.get(item.el)===visualIdentity(item);}
     function updateDiagramControls(pairs,conv){
-      if(!supportsDiagramControls())return;
+      if(!supportsDiagramControls()||!document.createElement||!document.documentElement?.append)return;
       if(!state.sessionActive||!state.settings.captureEnabled||document.hidden){hideDiagramControls();return;}
       const ui=ensureDiagramControls(),items=[],seen=new Set();
       // Limit geometry scanning to the latest few answers and those actually
@@ -1016,7 +1028,9 @@
         hoveredDiagram=items.find(i=>i.el===hoveredDiagram.el&&i.fp===hoveredDiagram.fp)||null;
         paintDiagramHover();
       }
-      ui.floating.classList.toggle("glow",!diagramBusyLocal&&items.some(i=>!wasDiagramCaptured(i)&&visibleDiagramRect(i.el)));
+      // When a badge is displayed over a diagram, do not let it interfere
+      // with glow/unique-target hit testing.
+      ui.floating.classList.toggle("glow",!diagramBusyLocal&&items.some(i=>!wasDiagramCaptured(i)&&diagramRect(i)));
     }
     function paintDiagramHover(){
       if(!diagramUI)return;
@@ -1024,10 +1038,10 @@
       const item=hoveredDiagram;
       // Hide our capture control during hit-testing so it cannot obscure the target.
       button.style.display="none";
-      const r=item&&!diagramBusyLocal&&!cancelDiagramPicker&&visibleDiagramRect(item.el);
+      const r=item&&!diagramBusyLocal&&!cancelDiagramPicker&&diagramRect(item);
       if(!r){outline.style.display="none";return;}
       Object.assign(outline.style,{display:"block",left:r.x+"px",top:r.y+"px",width:r.width+"px",height:r.height+"px"});
-      Object.assign(button.style,{display:"block",left:Math.max(4,r.x+r.width-138)+"px",top:Math.max(4,r.y-34)+"px"});
+      Object.assign(button.style,{display:"block",left:Math.max(4,r.x+r.width-138)+"px",top:r.y+4+"px"});
       button.disabled=!isDiagramReady(item);
       button.textContent=isDiagramReady(item)?"Capture diagram":"Waiting for note";
     }
@@ -1060,7 +1074,7 @@
           ui.host.style.display="";
           hoveredDiagram=null;
           paintDiagramHover();
-          ui.floating.classList.toggle("glow",diagramItems.some(i=>!wasDiagramCaptured(i)&&visibleDiagramRect(i.el)));
+          ui.floating.classList.toggle("glow",diagramItems.some(i=>!wasDiagramCaptured(i)&&diagramRect(i)));
         }
       }
     }
