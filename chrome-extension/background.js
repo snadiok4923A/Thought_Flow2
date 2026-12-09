@@ -500,7 +500,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "TF_TRY_SEND") {
     // Incoming live Q+A always goes to the selected ThoughtFlow board.
     // There is no Notes-to-ChatGPT outbound request or special Notes job.
-    handleCapture(msg.payload || {})
+    // Older tabs/extensions may still include automatic image payloads.
+    // Only the authorized region-crop handler may deliver photoOnly/photos.
+    const { photos: ignoredPhotos, photoOnly: ignoredPhotoOnly, ...textPayload } = msg.payload || {};
+    handleCapture(textPayload)
       .then(sendResponse)
       .catch((error) => {
         dbg("send-fatal", error?.message || "error");

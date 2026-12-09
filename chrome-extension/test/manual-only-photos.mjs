@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const read=p=>fs.readFileSync(new URL(p,import.meta.url),"utf8");
+const core=read("../content/capture-core.js"),bg=read("../background.js"),app=read("../../src/App.jsx");
+assert.doesNotMatch(core,/function (?:answerVisuals|captureAnswerPhotos|rasterPhoto|enhancedPhoto)\s*\(/);
+assert.doesNotMatch(core,/payload\.photos\s*=|visualSig|pair\.visuals/);
+assert.match(core,/p\.answerHtml = richAnswer\(/);
+assert.match(core,/\bdispatch\(\);/);
+assert.match(core,/TF_PICK_DIAGRAM_REGION/);
+assert.match(core,/TF_CROP_DIAGRAM_REGION/);
+assert.match(bg,/photoOnly:true,photos:/);
+assert.match(bg,/const \{ photos: ignoredPhotos, photoOnly: ignoredPhotoOnly, \.\.\.textPayload \}/);
+assert.match(app,/payload\.photoOnly===true && !existingNode/);
+assert.match(app,/payload\.photoOnly === true \? payload\.photos : undefined/);
+assert.match(app,/payload\.photoOnly===true \? \{action:'duplicate'\}/);
+console.log("Manual-only visual capture: 11 regression assertions passed.");

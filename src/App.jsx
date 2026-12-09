@@ -1682,7 +1682,9 @@ export default function ThoughtFlowApp() {
           ledgerEntry: entry,
           nodeNotes: existingNode ? String(existingNode.notes ?? '') : null,
         });
-        const photoMerge = mergeCapturedPhotos(existingNode?.images, payload.photos, existingNode ? entry?.photoKeys : []);
+        // Ignore legacy automatically extracted images. Explicit visual captures
+        // use photoOnly and must match an existing node (guard above).
+        const photoMerge = mergeCapturedPhotos(existingNode?.images, payload.photoOnly === true ? payload.photos : undefined, existingNode ? entry?.photoKeys : []);
         const photoLedger = photoMerge.photoKeys.length ? { photoKeys: photoMerge.photoKeys } : {};
         if (decision.action === 'duplicate' && !photoMerge.added) {
           ack(requestId, { received: true, created: false, duplicate: true });
@@ -1729,7 +1731,6 @@ export default function ThoughtFlowApp() {
           return;
         }
         newNode.notes = renderedNote;
-        if (photoMerge.added) newNode.images = photoMerge.images;
         // Local dedupe ledger (same as server path) — a retried direct
         // delivery of the same pair never creates a second node.
         appliedMap[fp] = newNode.id;
