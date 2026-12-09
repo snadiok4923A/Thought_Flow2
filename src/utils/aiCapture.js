@@ -249,3 +249,36 @@ export function saveAppliedCaptureMap(map) {
     /* private mode / quota — in-memory map still guards this session */
   }
 }
+
+
+// Existing Photos tab stores local image objects. Never accept remote URLs,
+// SVG/HTML data URLs, arbitrary metadata or unbounded image payloads.
+export function mergeCapturedPhotos(existing = [], incoming, delivered = []) {
+  const images = Array.isArray(existing) ? existing.slice() : [];
+  const keys = new Set(Array.isArray(delivered) ? delivered.slice(0,64) : []);
+  const before = images.length;
+  if (!Array.isArray(incoming)) return {images,photoKeys:[...keys],added:0};
+  for (const item of incoming.slice(0,4)) {
+    const url = item?.url;
+    if (typeof url !== "string" || url.length > 700000) continue;
+    const match = /^data:image\/(png|webp|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+    if (!match || match[2].length % 4 !== 0) continue;
+    // Validate the actual raster magic header, not just the claimed MIME.
+    let header;
+    try { header = atob(match[2].slice(0,16)); } catch { continue; }
+    if (match[1] === "png" && !header.startsWith("\x89PNG\r\n\x1a\n")) continue;
+    if (match[1] === "jpeg" && !header.startsWith("\xff\xd8\xff")) continue;
+    if (match[1] === "webp" && !(header.startsWith("RIFF") && header.slice(8,12)==="WEBP")) continue;
+    let a=2166136261,b=5381;
+    for(let i=0;i<url.length;i++){a=Math.imul(a^url.charCodeAt(i),16777619);b=Math.imul(b,33)^url.charCodeAt(i);}
+    const key=(a>>>0).toString(36)+"-"+(b>>>0).toString(36)+"-"+url.length;
+    if(keys.has(key))continue; // repeated delivery, including a user-deleted photo
+    if(keys.size>=64)break;
+    keys.add(key);
+    if(images.some(img=>img.url===url))continue;
+    const size=Math.floor(match[2].length*3/4)-(match[2].endsWith("==")?2:match[2].endsWith("=")?1:0);
+    const ext=match[1]==="jpeg"?"jpg":match[1];
+    images.push({id:"capture-photo-"+key,name:"Captured "+(item.name?.startsWith?.("Captured diagram")?"diagram":"image")+"."+ext,url,size,sizeFormatted:size>=1024?(size/1024).toFixed(1)+" KB":size+" B",date:new Date().toLocaleDateString()});
+  }
+  return {images,photoKeys:[...keys],added:images.length-before};
+}
