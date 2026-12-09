@@ -156,9 +156,10 @@ function sendToTabWithTimeout(tabId, message, timeoutMs) {
   });
 }
 
-async function deliverDirect(payload) {
+async function deliverDirect(payload, requiredBoardId = null) {
   const tab = await findThoughtFlowTab();
   if (!tab || typeof tab.id !== "number") return { delivered: false, reason: "website-off" };
+  if(requiredBoardId!==null && tab.id!==requiredBoardId)return {delivered:false,reason:"board-changed"};
   const bridge = await ensureThoughtFlowBridge(tab);
   if (!bridge.ok) return { delivered: false, reason: "bridge-unavailable", detail: bridge.reason };
   const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -186,14 +187,14 @@ async function deliverDirect(payload) {
   }
 }
 
-async function handleCapture(payload) {
+async function handleCapture(payload, requiredBoardId = null) {
   const settings = await TFApi.getSettings();
   if (!settings.captureEnabled) {
     dbg("reject", "extension capture OFF (popup)");
     return { drop: true, reason: "extension-off" };
   }
 
-  const direct = await deliverDirect(payload);
+  const direct = await deliverDirect(payload, requiredBoardId);
   if (!direct.delivered) {
     // Transient (no tab, blocked bridge, or the page never acked). Report the
     // REAL reason so diagnostics are actionable; the content script retries
@@ -412,6 +413,69 @@ async function diagnose() {
 }
 
 // ---- Messaging ---------------------------------------------------------------
+
+function diagramCropPixels(r,v,w,h){
+  if(!r||!v||![r.x,r.y,r.width,r.height,v.width,v.height,w,h].every(Number.isFinite))return null;
+  if(v.width<=0||v.height<=0||w<=0||h<=0||r.width<32||r.height<32||r.x<0||r.y<0||r.x+r.width>v.width+.01||r.y+r.height>v.height+.01)return null;
+  const sx=w/v.width,sy=h/v.height;
+  if(Math.abs(sx/sy-1)>.04||sx<.5||sx>5)return null;
+  const x=Math.floor(r.x*sx),y=Math.floor(r.y*sy);
+  return {x,y,width:Math.min(w-x,Math.ceil((r.x+r.width)*sx)-x),height:Math.min(h-y,Math.ceil((r.y+r.height)*sy)-y)};
+}
+function diagramHost(raw){
+  return /^https:\/\/(?:chatgpt\.com|chat\.openai\.com|gemini\.google\.com)(?:\/|$)/i.test(String(raw||""));
+}
+const diagramGrants=new Map();
+let diagramBusy=false;
+async function beginDiagramCrop(sender){
+  if(sender.url!==chrome.runtime.getURL("popup/popup.html"))return {ok:false,reason:"Open the extension popup first."};
+  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+  if(!tab?.id||!diagramHost(tab.url))return {ok:false,reason:"Open ChatGPT or Gemini first."};
+  const board=await findThoughtFlowTab();
+  if(!board?.id)return {ok:false,reason:"Open ThoughtFlow first."};
+  for(const [id,g] of diagramGrants)if(g.expires<Date.now())diagramGrants.delete(id);
+  const token=crypto.randomUUID();
+  diagramGrants.set(tab.id,{token,url:tab.url,windowId:tab.windowId,boardId:board.id,expires:Date.now()+60000});
+  try{
+    const result=await chrome.tabs.sendMessage(tab.id,{type:"TF_PICK_DIAGRAM_REGION",token},{frameId:0});
+    if(!result?.ok)diagramGrants.delete(tab.id);
+    return result||{ok:false,reason:"Refresh the AI tab."};
+  }catch{diagramGrants.delete(tab.id);return {ok:false,reason:"Refresh the AI tab after extension reload."};}
+}
+async function cropDiagramRegion(msg,sender){
+  const tab=sender.tab,g=diagramGrants.get(tab?.id);
+  if(!g||g.token!==msg.token||g.expires<Date.now()||sender.frameId!==0||!diagramHost(sender.url)||g.url!==tab.url||g.windowId!==tab.windowId)return {ok:false,reason:"Selection expired."};
+  diagramGrants.delete(tab.id);
+  if(diagramBusy)return {ok:false,reason:"Another screenshot is in progress."};
+  diagramBusy=true;
+  let bitmap;
+  try{
+    const active=async()=>{
+      const [t]=await chrome.tabs.query({active:true,windowId:g.windowId});
+      return (await chrome.windows.get(g.windowId)).focused&&t?.id===tab.id&&t.url===g.url;
+    };
+    if(!await active())return {ok:false,reason:"Keep the AI tab visible."};
+    const png=await chrome.tabs.captureVisibleTab(g.windowId,{format:"png"});
+    if(!await active())return {ok:false,reason:"Tab changed; screenshot discarded."};
+    bitmap=await createImageBitmap(await(await fetch(png)).blob());
+    const r=diagramCropPixels(msg.rect,msg.viewport,bitmap.width,bitmap.height);
+    if(!r)return {ok:false,reason:"Invalid visible selection."};
+    const scale=Math.min(1,3200/Math.max(r.width,r.height));
+    const canvas=new OffscreenCanvas(Math.max(1,Math.round(r.width*scale)),Math.max(1,Math.round(r.height*scale)));
+    canvas.getContext("2d").drawImage(bitmap,r.x,r.y,r.width,r.height,0,0,canvas.width,canvas.height);
+    const blob=await canvas.convertToBlob({type:"image/png"});
+    if(blob.size>2249900)return {ok:false,reason:"Select just the diagram; area is too large."};
+    const bytes=new Uint8Array(await blob.arrayBuffer());let binary="";
+    for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    const board=await findThoughtFlowTab();
+    if(board?.id!==g.boardId)return {ok:false,reason:"Capture board changed."};
+    if(!msg.turn?.fingerprint||typeof msg.turn.question!=="string"||typeof msg.turn.answer!=="string")return {ok:false,reason:"No matching captured answer."};
+    const result=await handleCapture({...msg.turn,photoOnly:true,photos:[{url:"data:image/png;base64,"+btoa(binary),name:"Captured diagram.png"}]},g.boardId);
+    return result?.accepted?{ok:true,duplicate:result.duplicate}:{ok:false,reason:result?.reason||"Attachment failed."};
+  }catch{return {ok:false,reason:"Screenshot unavailable. Open the extension on this AI tab and try again."};}
+  finally{bitmap?.close();diagramBusy=false;}
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== "string") return;
 
@@ -425,6 +489,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if(msg.type==="TF_BEGIN_DIAGRAM_CROP"){
+    beginDiagramCrop(sender).then(sendResponse).catch(()=>sendResponse({ok:false,reason:"Unable to start selection."}));
+    return true;
+  }
+  if(msg.type==="TF_CROP_DIAGRAM_REGION"){
+    cropDiagramRegion(msg,sender).then(sendResponse).catch(()=>sendResponse({ok:false,reason:"Capture failed."}));
+    return true;
+  }
   if (msg.type === "TF_TRY_SEND") {
     // Incoming live Q+A always goes to the selected ThoughtFlow board.
     // There is no Notes-to-ChatGPT outbound request or special Notes job.

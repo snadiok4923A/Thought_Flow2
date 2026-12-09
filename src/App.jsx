@@ -1671,7 +1671,11 @@ export default function ThoughtFlowApp() {
         const existingNode = entry?.nodeId ? findNodeById(tree, entry.nodeId) : null;
         const renderedNote = buildCaptureNoteHtml({ question, answer, answerHtml: payload.answerHtml });
         const hasRichAnswer = renderedNote !== buildCaptureNoteHtml({ question, answer });
-        const decision = decideDirectCapture({
+        if(payload.photoOnly===true && !existingNode){
+          ack(requestId,{received:true,created:false,reason:'original-note-missing'});
+          return;
+        }
+        const decision = payload.photoOnly===true ? {action:'duplicate'} : decideDirectCapture({
           question,
           answer,
           nextNoteHtml: hasRichAnswer ? renderedNote : undefined,
