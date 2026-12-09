@@ -1,73 +1,25 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>ThoughtFlow visual attachment regression</title>
-<div id="answer" style="background:#101014;color:white"><p>Diagram of cloud models</p><svg width="320" height="180" viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg"><rect x="10" y="10" width="300" height="160" fill="#302060"/><text x="20" y="80" fill="white" font-size="24">NIST Cloud Model</text></svg><canvas width="240" height="120"></canvas><img id="diagram" width="180" height="120"><svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg><div role="toolbar"><canvas width="240" height="120"></canvas></div></div>
-<canvas id="outside" width="240" height="120"></canvas><pre id="results"></pre>
-<script src="../../content/capture-core.js"></script>
+<!doctype html><html lang="en"><meta charset="utf-8"><title>ThoughtFlow manual-only photos regression</title>
+<div id="answer"><h3>Cloud models</h3><table><tbody><tr><th>Model</th><th>Example</th></tr><tr><td>SaaS</td><td>Gmail</td></tr></tbody></table><svg width="200" height="100"><rect width="200" height="100"/></svg><canvas width="240" height="120"></canvas><p><strong>Explanation</strong></p></div>
+<pre id="results"></pre><script src="../../content/capture-core.js"></script>
 <script type="module">
-import { mergeCapturedPhotos } from "../../../src/utils/aiCapture.js";
-const answer=document.querySelector("#answer"), c=answer.querySelector("canvas");
-const ctx=c.getContext("2d");ctx.fillStyle="#367acc";ctx.fillRect(0,0,c.width,c.height);
-const img=document.querySelector("#diagram");img.src=c.toDataURL();await img.decode();
-const visuals=globalThis.TFCapture.answerVisuals([answer,answer]);
-const photos=await globalThis.TFCapture.captureAnswerPhotos(visuals);
-const manual={id:"manual",url:"manual"};
-const merged=mergeCapturedPhotos([manual],photos);
-const repeated=mergeCapturedPhotos(merged.images,photos,merged.photoKeys);
-const deleted=mergeCapturedPhotos([manual],photos,merged.photoKeys);
-const invalid=mergeCapturedPhotos([], [{url:"https://example.com/a.png"},{url:"data:image/svg+xml;base64,AAAA"},{url:"data:image/png;base64,AAAA"}]);
-const bitmapSizes=await Promise.all(photos.map(async photo=>{
-  const image=new Image(); image.src=photo.url; await image.decode();
-  return {width:image.naturalWidth,height:image.naturalHeight};
-}));
-// Small rendered preview with a larger explicit responsive source. The
-// selected original bytes must be kept, not a PNG canvas re-encode.
-const hi=document.createElement("canvas"); hi.width=1200;hi.height=600;
-const hiCtx=hi.getContext("2d");hiCtx.fillStyle="#fff";hiCtx.fillRect(0,0,1200,600);hiCtx.fillStyle="#000";hiCtx.font="32px sans-serif";hiCtx.fillText("Original diagram",40,80);
-const hiUrl=hi.toDataURL("image/png");
-const smallUrl=c.toDataURL("image/png");
-const responsive=document.createElement("img");responsive.width=180;responsive.height=90;
-responsive.src=smallUrl;responsive.srcset=smallUrl+" 240w, "+hiUrl+" 1200w";responsive.sizes="180px";
-document.body.append(responsive);await responsive.decode();
-const highPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([responsive]));
-const savedHigh=new Image();savedHigh.src=highPhotos[0]?.url||smallUrl;await savedHigh.decode();
-// Separate image with a genuinely small loaded source, not a srcset that
-// the browser may itself decide to load at higher resolution.
-const thumbnail=document.createElement("img");thumbnail.width=180;thumbnail.height=90;thumbnail.src=smallUrl;
-document.body.append(thumbnail);await thumbnail.decode();
-const smallPreview=thumbnail.naturalWidth===240;
-thumbnail.setAttribute("data-original",hiUrl);
-const originalPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([thumbnail]));
-thumbnail.setAttribute("data-original","data:image/png;base64,AAAA");
-const fallbackPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([thumbnail]));
-const enhancedImage=new Image();
-enhancedImage.src=fallbackPhotos[0]?.enhancedUrl||smallUrl;
-await enhancedImage.decode();
-const enhancedStored=mergeCapturedPhotos([],fallbackPhotos);
-const unsafeEnhanced=mergeCapturedPhotos([], [{url:smallUrl,enhancedUrl:"data:image/svg+xml;base64,AAAA"}]);
+import {mergeCapturedPhotos} from "../../../src/utils/aiCapture.js";
+const root=document.querySelector("#answer");
+const html=globalThis.TFCapture.richAnswer([root],root.innerText,"chatgpt");
+const parsed=document.createElement("template");parsed.innerHTML=html;
+const canvas=document.createElement("canvas");canvas.width=240;canvas.height=120;
+const ctx=canvas.getContext("2d");ctx.fillStyle="#123456";ctx.fillRect(0,0,240,120);
+const photo={url:canvas.toDataURL("image/png"),name:"Captured diagram.png"};
+const existing={id:"old",url:"old photo"};
+const manual=mergeCapturedPhotos([existing],[photo]);
+const textOnly=mergeCapturedPhotos(manual.images,undefined,manual.photoKeys);
 const checks={
-  lowResolutionEnhanced:enhancedImage.naturalWidth===960 && enhancedImage.naturalHeight===480,
-  originalUnchanged:fallbackPhotos[0]?.url===smallUrl,
-  noEnhancementOnHD:!originalPhotos[0]?.enhancedUrl,
-  enhancedStored:enhancedStored.images[0]?.enhancedUrl===fallbackPhotos[0]?.enhancedUrl && !!fallbackPhotos[0]?.enhancedUrl,
-  enhancedNotSeparate:enhancedStored.images.length===1,
-  unsafeEnhancedRejected:!unsafeEnhanced.images[0]?.enhancedUrl,
-  genuinelySmallPreview:smallPreview,
-  explicitOriginalBytes:originalPhotos[0]?.url===hiUrl,
-  corruptOriginalFallback:fallbackPhotos[0]?.url===smallUrl,
-  originalSrcset: savedHigh.naturalWidth===1200 && savedHigh.naturalHeight===600,
-  originalBytes: highPhotos[0]?.url===hiUrl,
-  highResolutionSvg:bitmapSizes[0]?.width===1600 && bitmapSizes[0]?.height===900,
-  canvasNativeSize:bitmapSizes[1]?.width===240 && bitmapSizes[1]?.height===120,
-  imageNativeSize:bitmapSizes[2]?.width===240 && bitmapSizes[2]?.height===120,
-  diagramLossless:photos[0]?.url.startsWith("data:image/png;"),
-  onlyAnswerVisuals:visuals.length===3,
-  svgRaster:photos.some(p=>p.name.startsWith("Captured diagram")),
-  rasterOnly:photos.length===3&&photos.every(p=>/^data:image\/(png|webp|jpeg);base64,/.test(p.url)),
-  realAttachments:merged.added>=2,
-  manualPreserved:merged.images[0]===manual,
-  duplicatesPrevented:repeated.added===0,
-  deletionRespected:deleted.added===0,
-  invalidRejected:invalid.added===0,
-  noVisuals:globalThis.TFCapture.answerVisuals([]).length===0
+  noAutoExtractor:typeof globalThis.TFCapture.answerVisuals==="undefined"&&typeof globalThis.TFCapture.captureAnswerPhotos==="undefined",
+  tablePreserved:parsed.content.querySelectorAll("table tr").length===2,
+  boldPreserved:parsed.content.querySelector("strong")?.textContent==="Explanation",
+  noVisualMarkup:!parsed.content.querySelector("img,svg,canvas,iframe"),
+  manualAttachment:manual.added===1&&manual.images[0]===existing,
+  textUpdatePreservesPhotos:textOnly.added===0&&textOnly.images.length===2,
+  manualDedupe:mergeCapturedPhotos(manual.images,[photo],manual.photoKeys).added===0
 };
 document.documentElement.dataset.testStatus=Object.values(checks).every(Boolean)?"pass":"fail";
 document.querySelector("#results").textContent=JSON.stringify(checks,null,2);

@@ -184,400 +184,6 @@
   }
 
 
-  // Capture only visual content inside the current assistant response. Never
-  // capture the whole tab, fetch arbitrary image URLs, or touch the clipboard.
-  const PHOTO_LIMIT = 4;
-  const PHOTO_DATA_LIMIT = 3000000;
-  function photoOutputSize(tag,w,h){
-    if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return null;
-    const longest=Math.max(w,h);
-    // Re-render vector artwork at high pixel density; never pretend upscaling
-    // existing bitmap pixels adds detail.
-    const target=tag==="svg"?Math.min(3200,Math.max(1600,longest*3)):Math.min(3200,longest);
-    const scale=target/longest;
-    return {width:Math.max(1,Math.round(w*scale)),height:Math.max(1,Math.round(h*scale))};
-  }
-  function answerVisuals(roots) {
-    const found = [];
-    const seen = new Set();
-    const selector = "img, svg, canvas, iframe";
-    function inspect(el, depth = 0) {
-      if (!el || depth > 2 || seen.has(el) || found.length >= PHOTO_LIMIT) return;
-      seen.add(el);
-      if (el.closest?.('[role="toolbar"], .katex, .MathJax, [aria-hidden="true"], .sr-only, [hidden]')) return;
-      const rect = el.getBoundingClientRect?.();
-      if (!rect || rect.width < 120 || rect.height < 80) return;
-      const tag = el.localName;
-      if (tag === "iframe") {
-        // Same-origin documents only. Cross-origin or sandboxed frames are
-        // deliberately inaccessible; do not bypass browser isolation.
-        try {
-          const doc = el.contentDocument;
-          if (doc && /^(?:about:blank|about:srcdoc|https?:)/.test(doc.URL)) {
-            for (const child of doc.querySelectorAll(selector)) inspect(child, depth + 1);
-          }
-        } catch { /* inaccessible frame */ }
-        return;
-      }
-      if (tag === "img" && (!el.complete || !el.naturalWidth || !el.naturalHeight)) return;
-      if (tag === "img" && (el.naturalWidth < 120 || el.naturalHeight < 80)) return;
-      if (tag === "svg" && el.closest?.("button, [role='button']")) return;
-      if (tag === "canvas" && (!el.width || !el.height)) return;
-      // A large SVG may contain smaller decorative SVGs; retain only the outer one.
-      if (tag === "svg" && el.parentElement?.closest("svg")) return;
-      let key;
-      if (tag === "img") key = "img:" + (el.currentSrc || el.src) + ":" + el.naturalWidth + ":" + el.naturalHeight;
-      else if (tag === "svg") key = "svg:" + hash(el.outerHTML || "") + ":" + rect.width + ":" + rect.height;
-      else {
-        try {
-          const sample = el.ownerDocument.createElement("canvas");
-          sample.width = 24; sample.height = 24;
-          sample.getContext("2d").drawImage(el, 0, 0, 24, 24);
-          key = "canvas:" + hash(sample.toDataURL()) + ":" + el.width + ":" + el.height;
-        } catch { return; }
-      }
-      if (found.some(item => item.key === key)) return;
-      found.push({ el, key, tag, width: rect.width, height: rect.height });
-    }
-    for (const root of roots || []) {
-      if (root?.nodeType !== 1) continue;
-      if (root.matches?.(selector)) inspect(root);
-      for (const el of root.querySelectorAll?.(selector) || []) inspect(el);
-    }
-    return found;
-  }
-
-  // Make an inert SVG copy, preserving diagram colors/geometry but rejecting
-  // external resources, scripting, foreignObject and interactive content.
-  function safeDiagramSvg(el, width, height, outputWidth = width, outputHeight = height) {
-    const clone = el.cloneNode(true);
-    const originals = [el, ...el.querySelectorAll("*")];
-    const copies = [clone, ...clone.querySelectorAll("*")];
-    const allowed = new Set("svg g path rect circle ellipse line polyline polygon text tspan textpath defs marker lineargradient radialgradient stop clippath mask pattern symbol use title desc".split(" "));
-    const styles = ["fill","fill-opacity","stroke","stroke-width","stroke-opacity","stroke-dasharray","stroke-linecap","stroke-linejoin","opacity","font-family","font-size","font-weight","font-style","text-anchor","dominant-baseline","color","visibility","display","background-color"];
-    for (let i = 0; i < copies.length; i++) {
-      const c = copies[i], original = originals[i];
-      if (!allowed.has(c.localName.toLowerCase())) { c.remove(); continue; }
-      for (const a of Array.from(c.attributes)) {
-        const name = a.name.toLowerCase(), value = a.value.trim();
-        if (name.startsWith("on") || name === "style" || name === "class" || name === "src" ||
-            (name.endsWith("href") && !value.startsWith("#")) ||
-            (/url\s*\(/i.test(value) && !/^url\(["']?#[\w:.-]+["']?\)$/i.test(value))) c.removeAttribute(a.name);
-      }
-      try {
-        const style = original.ownerDocument.defaultView.getComputedStyle(original);
-        for (const k of styles) {
-          const v = style.getPropertyValue(k);
-          if (v && !/url\s*\(|javascript:|expression\s*\(/i.test(v)) c.style.setProperty(k,v);
-        }
-      } catch { /* retain safe presentation attributes */ }
-    }
-    clone.setAttribute("xmlns","http://www.w3.org/2000/svg");
-    clone.setAttribute("width",String(Math.round(outputWidth)));
-    clone.setAttribute("height",String(Math.round(outputHeight)));
-    if (!clone.hasAttribute("viewBox")) clone.setAttribute("viewBox","0 0 "+width+" "+height);
-    return new XMLSerializer().serializeToString(clone);
-  }
-
-  function decodedImage(url, doc) {
-    return new Promise(resolve => {
-      const img = doc.createElement("img");
-      const done = value => { clearTimeout(timer); img.onload = img.onerror = null; resolve(value); };
-      const timer = setTimeout(() => done(null), 1000);
-      img.onload = () => done(img);
-      img.onerror = () => done(null);
-      img.src = url;
-    });
-  }
-
-  function parsePhotoSrcset(value, displayWidth=1) {
-    const result=[];
-    const input=String(value || "");
-    let i=0;
-    while(i<input.length && result.length<64){
-      while(i<input.length && /[\s,]/.test(input[i]))i++;
-      const start=i;
-      while(i<input.length && !/\s/.test(input[i]))i++;
-      let url=input.slice(start,i);
-      if(!url)break;
-      let descriptor="";
-      if(/,$/.test(url))url=url.replace(/,+$/,"");
-      else{
-        const begin=i;
-        while(i<input.length && input[i]!==",")i++;
-        descriptor=input.slice(begin,i).trim();
-      }
-      const match=/^(\d+(?:\.\d+)?)(w|x)$/.exec(descriptor);
-      if(!descriptor || (match && Number(match[1])>0)){
-        const score=match?(match[2]==="w"?Number(match[1]):Number(match[1])*displayWidth):displayWidth;
-        if(url)result.push({url,score});
-      }
-    }
-    return result;
-  }
-
-  function photoSourceCandidates(el) {
-    const doc=el.ownerDocument;
-    const width=Math.max(1,el.getBoundingClientRect?.().width || el.naturalWidth || 1);
-    const candidates=[];
-    const seen=new Set();
-    function add(raw,score){
-      if(!raw||typeof raw!=="string"||raw.length>12000000)return;
-      try{
-        const url=new URL(raw,doc.baseURI);
-        if(!["https:","http:","blob:","data:"].includes(url.protocol))return;
-        if(url.protocol==="http:" && url.origin!==doc.location.origin)return;
-        if(url.protocol==="data:" && !/^data:image\/(?:png|jpeg|webp);base64,/i.test(raw))return;
-        if(url.username||url.password)return;
-        if(seen.has(url.href))return;
-        seen.add(url.href);
-        candidates.push({url:url.href,score});
-      }catch{}
-    }
-    // Only explicit image sources from the live answer, never guessed URLs,
-    // generic link targets, page scripts, or hidden API endpoints.
-    for(const key of ["data-original","data-full-src","data-original-src","data-fullsize-src","data-hires","data-src"]){
-      add(el.getAttribute(key),100000);
-    }
-    const imageLink=el.closest?.("a[href]")?.getAttribute("href");
-    if(imageLink){
-      try{
-        const direct=new URL(imageLink,doc.baseURI);
-        if(/\.(?:png|jpe?g|webp)$/i.test(direct.pathname) || /^data:image\/(?:png|jpeg|webp);base64,/i.test(imageLink))add(imageLink,90000);
-      }catch{}
-    }
-    const picture=el.parentElement?.localName==="picture"?el.parentElement:null;
-    if(picture){
-      for(const source of picture.querySelectorAll("source[srcset]")){
-        const media=source.getAttribute("media"),type=source.getAttribute("type");
-        if(media && !doc.defaultView.matchMedia(media).matches)continue;
-        if(type && !/^image\/(?:png|jpeg|webp)$/i.test(type))continue;
-        for(const x of parsePhotoSrcset(source.getAttribute("srcset"),width))add(x.url,x.score);
-        break;
-      }
-    }
-    for(const x of parsePhotoSrcset(el.getAttribute("srcset"),width))add(x.url,x.score);
-    // Keep the actually displayed source as a fallback even when srcset
-    // contains many alternatives.
-    const current=el.currentSrc || el.src;
-    add(el.getAttribute("src"),width);
-    add(current,width);
-    candidates.sort((a,b)=>b.score-a.score);
-    const currentUrl=(()=>{try{return new URL(current,doc.baseURI).href;}catch{return "";}})();
-    const currentCandidate=candidates.find(x=>x.url===currentUrl);
-    return [...candidates.filter(x=>x.url!==currentUrl).slice(0,3),...(currentCandidate?[currentCandidate]:[])];
-  }
-
-  function rasterMime(bytes) {
-    if(bytes.length>=8 && [137,80,78,71,13,10,26,10].every((b,i)=>bytes[i]===b))return "image/png";
-    if(bytes.length>=3 && bytes[0]===255 && bytes[1]===216 && bytes[2]===255)return "image/jpeg";
-    if(bytes.length>=12 && String.fromCharCode(...bytes.slice(0,4))==="RIFF" && String.fromCharCode(...bytes.slice(8,12))==="WEBP")return "image/webp";
-    return "";
-  }
-
-  async function fetchPhotoBlob(candidate,doc,signal){
-    // Existing browser access only: same-origin authentication, CORS for
-    // public cross-origin images, no new host permission or privileged proxy.
-    const parsed=new URL(candidate.url,doc.baseURI);
-    const response=await fetch(parsed.href,{signal,credentials:parsed.origin===doc.location.origin?"same-origin":"omit",referrerPolicy:"no-referrer",redirect:"error"});
-    if(!response.ok)return null;
-    const maxBytes=9*1024*1024;
-    const declared=Number(response.headers.get("content-length"));
-    if(declared>maxBytes || !response.body){try{await response.body?.cancel();}catch{}return null;}
-    const reader=response.body.getReader();
-    const chunks=[];
-    let length=0;
-    try{
-      while(true){
-        const {done,value}=await reader.read();
-        if(done)break;
-        length+=value.byteLength;
-        if(length>maxBytes){await reader.cancel();return null;}
-        chunks.push(value);
-      }
-    }finally{reader.releaseLock();}
-    const blob=new Blob(chunks);
-    const mime=rasterMime(new Uint8Array(await blob.slice(0,12).arrayBuffer()));
-    if(!mime || signal.aborted)return null;
-    return new Blob([blob],{type:mime});
-  }
-
-  function originalPhotoDataUrl(blob){
-    return new Promise(resolve=>{
-      const reader=new FileReader();
-      reader.onload=()=>resolve(typeof reader.result==="string"?reader.result:"");
-      reader.onerror=reader.onabort=()=>resolve("");
-      reader.readAsDataURL(blob);
-    });
-  }
-
-  async function bestOriginalPhoto(el){
-    if(typeof createImageBitmap!=="function")return null;
-    const controller=new AbortController();
-    const completed=[];
-    let closed=false;
-    let timer;
-    // All candidate reads share one short budget. A slow high-res source
-    // cannot stall the normal capture pipeline or create a background queue.
-    const work=photoSourceCandidates(el).map(async candidate=>{
-      let bitmap;
-      try{
-        const blob=await fetchPhotoBlob(candidate,el.ownerDocument,controller.signal);
-        if(!blob||closed)return;
-        bitmap=await createImageBitmap(blob);
-        if(closed || !bitmap.width || !bitmap.height || bitmap.width>8192 || bitmap.height>8192 || bitmap.width*bitmap.height>24000000)return;
-        // Ignore a mismatched art-directed image or an unrelated lazy source.
-        const sourceRatio=el.naturalWidth/el.naturalHeight;
-        const ratio=bitmap.width/bitmap.height;
-        if(Number.isFinite(sourceRatio) && Math.abs(Math.log(ratio/sourceRatio))>0.35)return;
-        if(bitmap.width*bitmap.height<el.naturalWidth*el.naturalHeight)return;
-        const url=blob.size<=Math.floor((PHOTO_DATA_LIMIT-64)*3/4)?await originalPhotoDataUrl(blob):"";
-        if(closed)return;
-        completed.push({bitmap,url:url.length<=PHOTO_DATA_LIMIT?url:"",mime:blob.type,width:bitmap.width,height:bitmap.height});
-        bitmap=null;
-      }catch{}finally{bitmap?.close();}
-    });
-    try{
-      await Promise.race([Promise.allSettled(work),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]);
-    }finally{closed=true;clearTimeout(timer);controller.abort();}
-    completed.sort((a,b)=>b.width*b.height-a.width*a.height || Number(!!b.url)-Number(!!a.url));
-    const best=completed.shift()||null;
-    for(const item of completed)item.bitmap.close();
-    return best;
-  }
-
-  function enhancementSize(width,height){
-    if(![width,height].every(n=>Number.isFinite(n)&&n>0))return null;
-    const longest=Math.max(width,height);
-    if(longest>=800)return null;
-    const scale=Math.min(4,1600/longest);
-    return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};
-  }
-
-  function sharpenDiagramPixels(data,width,height){
-    // Bounded unsharp mask on luminance only; preserve colors and alpha.
-    // Radius 2 operates at the enlarged resolution, not on source glyphs.
-    const source=new Uint8ClampedArray(data);
-    const luminance=(i)=>(77*source[i]+150*source[i+1]+29*source[i+2])/256;
-    for(let y=2;y<height-2;y++){
-      for(let x=2;x<width-2;x++){
-        const i=(y*width+x)*4;
-        if(source[i+3]<250)continue;
-        const neighbors=[i-8,i+8,i-width*8,i+width*8];
-        if(neighbors.some(j=>source[j+3]<250))continue;
-        const center=luminance(i);
-        const mean=(luminance(neighbors[0])+luminance(neighbors[1])+luminance(neighbors[2])+luminance(neighbors[3]))/4;
-        const edge=center-mean;
-        if(Math.abs(edge)<3)continue;
-        const correction=Math.max(-28,Math.min(28,edge*0.75));
-        for(let c=0;c<3;c++)data[i+c]=source[i+c]+correction;
-      }
-    }
-    return data;
-  }
-
-  function enhancedPhoto(photo,source,width,height,doc){
-    const size=enhancementSize(width,height);
-    if(!size || !photo?.url)return photo;
-    try{
-      const canvas=doc.createElement("canvas");
-      canvas.width=size.width;canvas.height=size.height;
-      const ctx=canvas.getContext("2d",{willReadFrequently:true});
-      if(!ctx)return photo;
-      ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";
-      ctx.drawImage(source,0,0,size.width,size.height);
-      const pixels=ctx.getImageData(0,0,size.width,size.height);
-      sharpenDiagramPixels(pixels.data,size.width,size.height);
-      ctx.putImageData(pixels,0,0);
-      const url=canvas.toDataURL("image/png");
-      // Combined cap preserves existing per-photo message/storage budget.
-      if(!url.startsWith("data:image/png;base64,")||photo.url.length+url.length>PHOTO_DATA_LIMIT)return photo;
-      return {...photo,enhancedUrl:url};
-    }catch{return photo;}
-  }
-
-  async function rasterPhoto(item) {
-    const {el,tag} = item;
-    const doc = el.ownerDocument;
-    let image = el, temporary = null, original = null;
-    try {
-      // Keep original compressed bytes exactly when they fit. If the largest
-      // available image is oversized, rasterize THAT bitmap rather than the
-      // low-resolution preview. SVG/canvas retain their existing path.
-      if(tag==="img"){
-        original=await bestOriginalPhoto(el);
-        if(original?.url){
-          const extension=original.mime==="image/jpeg"?"jpg":original.mime==="image/webp"?"webp":"png";
-          return enhancedPhoto({url:original.url,name:"Captured image."+extension},original.bitmap,original.width,original.height,doc);
-        }
-        if(original)image=original.bitmap;
-      }
-      const sourceW = tag === "img" ? original?.width || el.naturalWidth : tag === "canvas" ? el.width : item.width;
-      const sourceH = tag === "img" ? original?.height || el.naturalHeight : tag === "canvas" ? el.height : item.height;
-      const dimensions = photoOutputSize(tag,sourceW,sourceH);
-      if (!dimensions) return null;
-      const w = dimensions.width, h = dimensions.height;
-      if (tag === "svg") {
-        // Do not silently lose HTML labels embedded in complex SVG widgets.
-        if (el.querySelector("foreignObject")) return null;
-        const markup = safeDiagramSvg(el,item.width,item.height,w,h);
-        if (markup.length > 500000) return null;
-        temporary = URL.createObjectURL(new Blob([markup],{type:"image/svg+xml;charset=utf-8"}));
-        image = await decodedImage(temporary,doc);
-        if (!image) return null;
-      }
-      const canvas = doc.createElement("canvas");
-      canvas.width=w; canvas.height=h;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-      // Provide a contrasting background for transparent dark/light diagrams.
-      let bg = "transparent";
-      if (tag === "svg" || tag === "canvas") {
-        for (let p=el;p;p=p.parentElement) {
-          const color=doc.defaultView.getComputedStyle(p).backgroundColor;
-          if (color && color!=="transparent" && color!=="rgba(0, 0, 0, 0)") { bg=color; break; }
-        }
-      }
-      if (bg !== "transparent") { ctx.fillStyle=bg; ctx.fillRect(0,0,w,h); }
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(image,0,0,w,h);
-      // Text-bearing diagrams use lossless PNG. For unusually large bitmap
-      // photos, use high-quality WebP before sacrificing pixel dimensions.
-      let url=canvas.toDataURL("image/png");
-      if (url.length>PHOTO_DATA_LIMIT && tag==="img") url=canvas.toDataURL("image/webp",0.95);
-      if (url.length>PHOTO_DATA_LIMIT) {
-        for (const ratio of [0.85,0.7,0.55]) {
-          const smaller=doc.createElement("canvas");
-          smaller.width=Math.max(1,Math.round(w*ratio)); smaller.height=Math.max(1,Math.round(h*ratio));
-          const smallCtx=smaller.getContext("2d");
-          if(!smallCtx) break;
-          smallCtx.imageSmoothingEnabled=true;
-          smallCtx.imageSmoothingQuality="high";
-          smallCtx.drawImage(canvas,0,0,smaller.width,smaller.height);
-          url=smaller.toDataURL("image/png");
-          if(url.length>PHOTO_DATA_LIMIT && tag==="img") url=smaller.toDataURL("image/webp",0.95);
-          if(url.length<=PHOTO_DATA_LIMIT) break;
-        }
-      }
-      if (!/^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url) || url.length>PHOTO_DATA_LIMIT) return null;
-      const photo = { url, name: "Captured " + (tag==="img"?"image":"diagram") + "." + (url.startsWith("data:image/png")?"png":url.startsWith("data:image/jpeg")?"jpg":"webp") };
-      return tag==="svg"?photo:enhancedPhoto(photo,canvas,w,h,doc);
-    } catch { return null; } // CORS-tainted or unsupported visuals never block text capture.
-    finally { if (temporary) URL.revokeObjectURL(temporary); original?.bitmap.close(); }
-  }
-
-  async function captureAnswerPhotos(visuals) {
-    const photos = [];
-    const tasks = (visuals || []).slice(0,PHOTO_LIMIT).map((item,index) => rasterPhoto(item).then(photo => {
-      if (photo) photos[index] = photo;
-    }).catch(()=>{}));
-    let timer;
-    try { await Promise.race([Promise.all(tasks),new Promise(resolve=>{timer=setTimeout(resolve,2800);})]); }
-    finally { clearTimeout(timer); }
-    return photos.filter(Boolean).slice(0,PHOTO_LIMIT);
-  }
-
   function start(selectors) {
     if (!selectors || typeof selectors.collectMessages !== "function") return;
     if (!selectors.isSupportedPage()) return;
@@ -886,7 +492,7 @@
           const qKey = normalize(m.text).toLowerCase();
           const occurrence = occurrences.get(qKey) || 0;
           occurrences.set(qKey, occurrence + 1);
-          cur = { question: m.text, qid: m.id || "", answer: "", aid: "", qOccurrence: occurrence, richRoots: [], mediaRoots: [] };
+          cur = { question: m.text, qid: m.id || "", answer: "", aid: "", qOccurrence: occurrence, richRoots: [] };
         } else if (m.role === "assistant" && cur) {
           const previous = cur.answer;
           const merged = mergeAssistantText(previous, m.text);
@@ -894,7 +500,6 @@
           if (!previous || merged === m.text && merged !== previous) cur.richRoots = roots.slice();
           else if (merged !== previous) cur.richRoots = [...cur.richRoots, ...roots];
           else if (merged === m.text && !cur.richRoots.length) cur.richRoots = roots.slice();
-          cur.mediaRoots.push(...(Array.isArray(m.mediaRoots) ? m.mediaRoots : roots));
           cur.answer = merged;
           cur.aid = m.id || "";
         }
@@ -994,14 +599,9 @@
         dbg("live-drop", "extension reloading — no backlog retry");
         }
       };
-      if (pair.visuals?.length) {
-        // Bounded asynchronous media extraction; the existing text-only path
-        // stays synchronous and inaccessible visuals never prevent capture.
-        captureAnswerPhotos(pair.visuals).then(photos => {
-          if (photos.length) payload.photos = photos;
-          dispatch();
-        }, dispatch);
-      } else dispatch();
+      // Automatic capture is text/rich HTML only. Photos are added exclusively
+      // by the explicit Capture visible diagram action (or manual file import).
+      dispatch();
     }
 
     function tick() {
@@ -1101,9 +701,7 @@
           }
           if (!fpWasLive) state.liveTurns.set(fp, now);
           p.answerHtml = richAnswer(p.richRoots, p.answer, selectors.platform);
-          p.visuals = answerVisuals(p.mediaRoots);
-          const visualSig = p.visuals.map(v => v.key).join("\u0001");
-          const answerSig = hash(normalize(p.answer) + (p.answerHtml ? "\u0001" + p.answerHtml : "") + (visualSig ? "\u0002" + visualSig : ""));
+          const answerSig = hash(normalize(p.answer) + (p.answerHtml ? "\u0001" + p.answerHtml : ""));
           p.answerSig = answerSig;
           const sentSig = state.sentAnswers.get(fp);
           if (state.seen.has(fp)) {
@@ -1350,5 +948,5 @@
     tick(); // initial baseline
   }
 
-  globalThis.TFCapture = { start, richAnswer, answerVisuals, captureAnswerPhotos, photoOutputSize, parsePhotoSrcset, photoSourceCandidates, rasterMime, enhancementSize, sharpenDiagramPixels };
+  globalThis.TFCapture = { start, richAnswer };
 })();
