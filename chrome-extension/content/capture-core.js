@@ -187,7 +187,16 @@
   // Capture only visual content inside the current assistant response. Never
   // capture the whole tab, fetch arbitrary image URLs, or touch the clipboard.
   const PHOTO_LIMIT = 4;
-  const PHOTO_DATA_LIMIT = 700000;
+  const PHOTO_DATA_LIMIT = 3000000;
+  function photoOutputSize(tag,w,h){
+    if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return null;
+    const longest=Math.max(w,h);
+    // Re-render vector artwork at high pixel density; never pretend upscaling
+    // existing bitmap pixels adds detail.
+    const target=tag==="svg"?Math.min(3200,Math.max(1600,longest*3)):Math.min(3200,longest);
+    const scale=target/longest;
+    return {width:Math.max(1,Math.round(w*scale)),height:Math.max(1,Math.round(h*scale))};
+  }
   function answerVisuals(roots) {
     const found = [];
     const seen = new Set();
@@ -240,7 +249,7 @@
 
   // Make an inert SVG copy, preserving diagram colors/geometry but rejecting
   // external resources, scripting, foreignObject and interactive content.
-  function safeDiagramSvg(el, width, height) {
+  function safeDiagramSvg(el, width, height, outputWidth = width, outputHeight = height) {
     const clone = el.cloneNode(true);
     const originals = [el, ...el.querySelectorAll("*")];
     const copies = [clone, ...clone.querySelectorAll("*")];
@@ -264,8 +273,8 @@
       } catch { /* retain safe presentation attributes */ }
     }
     clone.setAttribute("xmlns","http://www.w3.org/2000/svg");
-    clone.setAttribute("width",String(Math.round(width)));
-    clone.setAttribute("height",String(Math.round(height)));
+    clone.setAttribute("width",String(Math.round(outputWidth)));
+    clone.setAttribute("height",String(Math.round(outputHeight)));
     if (!clone.hasAttribute("viewBox")) clone.setAttribute("viewBox","0 0 "+width+" "+height);
     return new XMLSerializer().serializeToString(clone);
   }
@@ -286,19 +295,20 @@
     const doc = el.ownerDocument;
     let image = el, temporary = null;
     try {
+      const sourceW = tag === "img" ? el.naturalWidth : tag === "canvas" ? el.width : item.width;
+      const sourceH = tag === "img" ? el.naturalHeight : tag === "canvas" ? el.height : item.height;
+      const dimensions = photoOutputSize(tag,sourceW,sourceH);
+      if (!dimensions) return null;
+      const w = dimensions.width, h = dimensions.height;
       if (tag === "svg") {
         // Do not silently lose HTML labels embedded in complex SVG widgets.
         if (el.querySelector("foreignObject")) return null;
-        const markup = safeDiagramSvg(el,item.width,item.height);
+        const markup = safeDiagramSvg(el,item.width,item.height,w,h);
         if (markup.length > 500000) return null;
         temporary = URL.createObjectURL(new Blob([markup],{type:"image/svg+xml;charset=utf-8"}));
         image = await decodedImage(temporary,doc);
         if (!image) return null;
       }
-      let w = tag === "img" ? el.naturalWidth : tag === "canvas" ? el.width : item.width;
-      let h = tag === "img" ? el.naturalHeight : tag === "canvas" ? el.height : item.height;
-      const scale = Math.min(1,1600/Math.max(w,h));
-      w = Math.max(1,Math.round(w*scale)); h = Math.max(1,Math.round(h*scale));
       const canvas = doc.createElement("canvas");
       canvas.width=w; canvas.height=h;
       const ctx = canvas.getContext("2d");
@@ -312,14 +322,26 @@
         }
       }
       if (bg !== "transparent") { ctx.fillStyle=bg; ctx.fillRect(0,0,w,h); }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
       ctx.drawImage(image,0,0,w,h);
+      // Text-bearing diagrams use lossless PNG. For unusually large bitmap
+      // photos, use high-quality WebP before sacrificing pixel dimensions.
       let url=canvas.toDataURL("image/png");
-      if (url.length>PHOTO_DATA_LIMIT) url=canvas.toDataURL("image/webp",0.86);
+      if (url.length>PHOTO_DATA_LIMIT && tag==="img") url=canvas.toDataURL("image/webp",0.95);
       if (url.length>PHOTO_DATA_LIMIT) {
-        const smaller=doc.createElement("canvas");
-        smaller.width=Math.max(1,Math.round(w*.65)); smaller.height=Math.max(1,Math.round(h*.65));
-        smaller.getContext("2d").drawImage(canvas,0,0,smaller.width,smaller.height);
-        url=smaller.toDataURL("image/webp",0.78);
+        for (const ratio of [0.85,0.7,0.55]) {
+          const smaller=doc.createElement("canvas");
+          smaller.width=Math.max(1,Math.round(w*ratio)); smaller.height=Math.max(1,Math.round(h*ratio));
+          const smallCtx=smaller.getContext("2d");
+          if(!smallCtx) break;
+          smallCtx.imageSmoothingEnabled=true;
+          smallCtx.imageSmoothingQuality="high";
+          smallCtx.drawImage(canvas,0,0,smaller.width,smaller.height);
+          url=smaller.toDataURL("image/png");
+          if(url.length>PHOTO_DATA_LIMIT && tag==="img") url=smaller.toDataURL("image/webp",0.95);
+          if(url.length<=PHOTO_DATA_LIMIT) break;
+        }
       }
       if (!/^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url) || url.length>PHOTO_DATA_LIMIT) return null;
       return { url, name: "Captured " + (tag==="img"?"image":"diagram") + "." + (url.startsWith("data:image/png")?"png":url.startsWith("data:image/jpeg")?"jpg":"webp") };
@@ -1052,5 +1074,5 @@
     tick(); // initial baseline
   }
 
-  globalThis.TFCapture = { start, richAnswer, answerVisuals, captureAnswerPhotos };
+  globalThis.TFCapture = { start, richAnswer, answerVisuals, captureAnswerPhotos, photoOutputSize };
 })();
