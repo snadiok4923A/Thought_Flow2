@@ -428,19 +428,19 @@ function diagramHost(raw){
 const diagramGrants=new Map();
 let diagramBusy=false;
 async function beginDiagramCrop(sender){
-  if(sender.url!==chrome.runtime.getURL("popup/popup.html"))return {ok:false,reason:"Open the extension popup first."};
-  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
-  if(!tab?.id||!diagramHost(tab.url))return {ok:false,reason:"Open ChatGPT or Gemini first."};
+  const tab=sender.tab;
+  if(!tab?.id||sender.frameId!==0||!diagramHost(sender.url)||sender.url!==tab.url)return {ok:false,reason:"Open ChatGPT or Gemini."};
+  const settings=await TFApi.getSettings();
+  if(!settings.captureEnabled)return {ok:false,reason:"Turn AI Capture ON."};
+  const [active]=await chrome.tabs.query({active:true,windowId:tab.windowId});
+  if(active?.id!==tab.id||!(await chrome.windows.get(tab.windowId)).focused)return {ok:false,reason:"Keep the AI tab visible."};
   const board=await findThoughtFlowTab();
   if(!board?.id)return {ok:false,reason:"Open ThoughtFlow first."};
+  if(diagramBusy)return {ok:false,reason:"Another screenshot is in progress."};
   for(const [id,g] of diagramGrants)if(g.expires<Date.now())diagramGrants.delete(id);
   const token=crypto.randomUUID();
   diagramGrants.set(tab.id,{token,url:tab.url,windowId:tab.windowId,boardId:board.id,expires:Date.now()+60000});
-  try{
-    const result=await chrome.tabs.sendMessage(tab.id,{type:"TF_PICK_DIAGRAM_REGION",token},{frameId:0});
-    if(!result?.ok)diagramGrants.delete(tab.id);
-    return result||{ok:false,reason:"Refresh the AI tab."};
-  }catch{diagramGrants.delete(tab.id);return {ok:false,reason:"Refresh the AI tab after extension reload."};}
+  return {ok:true,token};
 }
 async function cropDiagramRegion(msg,sender){
   const tab=sender.tab,g=diagramGrants.get(tab?.id);

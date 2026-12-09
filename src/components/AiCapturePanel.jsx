@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ChevronDown,
   LocateFixed,
+  Lock,
   Settings,
   Check,
   Minimize2,
@@ -71,6 +72,7 @@ export default function AiCapturePanel({
   connected = false,
   direction = "right",
   startNodeText = "",
+  startNodeLocked = false,
   captured = 0,
   message = "",
   onToggle,
@@ -308,7 +310,7 @@ export default function AiCapturePanel({
 
           {/* Start node */}
           <div className="flex min-h-[25px] items-center justify-between gap-2 text-[11px]">
-            <span className="shrink-0 font-medium text-zinc-400">Start node</span>
+            <span className="shrink-0 font-medium text-zinc-400 inline-flex items-center gap-1">Start node {startNodeLocked && <Lock className="h-3 w-3 text-purple-300" aria-label="Locked capture destination" />}</span>
             <span className="flex min-w-0 items-center gap-1">
               <span
                 className="max-w-[110px] truncate font-mono text-purple-200"
@@ -321,7 +323,7 @@ export default function AiCapturePanel({
                 onClick={onUseSelected}
                 aria-label="Use selected node as capture start node"
                 className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-purple-500/15 hover:text-purple-300"
-                title="Use the currently selected node as the AI Capture start node"
+                title="Set locked Start node from current selection. Opening other notes does not change it."
               >
                 <LocateFixed className="h-3 w-3" />
               </button>

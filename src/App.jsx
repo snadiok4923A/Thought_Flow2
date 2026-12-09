@@ -57,7 +57,8 @@ import {
   loadDirectTurnLedger,
   saveDirectTurnLedger,
   decideDirectCapture,
-  mergeCapturedPhotos
+  mergeCapturedPhotos,
+  captureStartId
 } from './utils/aiCapture';
 
 // Content scripts have an isolated JS global; the DOM attribute is shared.
@@ -697,7 +698,6 @@ export default function ThoughtFlowApp() {
     direction: 'right', // 'right' | 'below'
     startNodeId: null,
     startNodeText: '',
-    currentParentId: null,
     connected: false,
     captured: 0,
     message: '',
@@ -722,10 +722,6 @@ export default function ThoughtFlowApp() {
   // Acks that failed (network blip) — retried every poll; items are NEVER
   // re-applied while their node already exists.
   const pendingAcksRef = useRef([]);
-  // Timestamp of the last LOCALLY written fixed parent (manual selection) —
-  // used to ignore a stale shared-session value still in flight during polling.
-  const aiParentWriteTsRef = useRef(0);
-
   const updateAiCapture = useCallback((patch) => {
     aiCaptureStateRef.current = { ...aiCaptureStateRef.current, ...patch };
     setAiCapture((prev) => ({ ...prev, ...patch }));
@@ -1517,16 +1513,9 @@ export default function ThoughtFlowApp() {
     aiApplyingRef.current = true;
     try {
       if (freshItems.length) {
-        // Parent resolution: the FIXED manually selected node (local state →
-        // shared session → chosen start node). AI-created nodes NEVER become
-        // the parent — only a manual node selection updates this value.
-        // Never attach to an arbitrary node — if nothing resolves, keep items pending.
-        let parentId = state.currentParentId || session.currentParentNodeId || session.rootNodeId || state.startNodeId;
-        let parent = findNodeById(tree, parentId);
-        if (!parent && state.startNodeId) {
-          parentId = state.startNodeId;
-          parent = findNodeById(tree, parentId);
-        }
+        // The panel's explicit Start node is the only destination.
+        const parentId = captureStartId(state);
+        const parent = parentId ? findNodeById(tree, parentId) : null;
         if (!parent) {
           console.warn(`[AI Capture] Fixed parent not found in tree (tried ${parentId || 'none'}, startNodeId=${state.startNodeId || 'none'}) — keeping items pending`);
           updateAiCapture({ message: 'Select a node to start AI Capture.' });
@@ -1618,7 +1607,7 @@ export default function ThoughtFlowApp() {
         ack(data.requestId, {
           open: true,
           enabled: !!s.enabled,
-          hasStartNode: !!(s.startNodeId || s.currentParentId),
+          hasStartNode: !!(s.startNodeId && treeDataRef.current && findNodeById(treeDataRef.current, s.startNodeId)),
           direction: s.direction,
         });
         return;
@@ -1650,8 +1639,8 @@ export default function ThoughtFlowApp() {
         ack(requestId, { received: true, created: false, reason: 'website-off' });
         return;
       }
-      let parentId = state.currentParentId || state.startNodeId;
-      let parent = parentId ? findNodeById(tree, parentId) : null;
+      const parentId = captureStartId(state);
+      const parent = parentId ? findNodeById(tree, parentId) : null;
       if (!parent) {
         updateAiCapture({ message: 'Select a node to start AI Capture.' });
         ack(requestId, { received: true, created: false, reason: 'no-start-node' });
@@ -1799,43 +1788,16 @@ export default function ThoughtFlowApp() {
       if (session) {
         const remoteDir = normalizeCaptureDirection(session.direction);
         if (remoteDir !== state.direction) patch.direction = remoteDir;
-        // Do not let a legacy shared session enable capture during a local setup or after cancellation.
-        if (session.enabled !== state.enabled && (!session.enabled || (extFresh && !captureSetupIntentRef.current))) {
+        // Legacy backend may report connection/direction and enabled state,
+        // but it cannot replace a locally chosen Start node.
+        const local = aiCaptureStateRef.current;
+        if (session.enabled !== local.enabled &&
+            (!session.enabled || (extFresh && !captureSetupIntentRef.current &&
+              local.startNodeId && treeDataRef.current && findNodeById(treeDataRef.current, local.startNodeId)))) {
           patch.enabled = session.enabled;
-          const rootNode = session.rootNodeId ? findNodeById(treeDataRef.current, session.rootNodeId) : null;
-          if (rootNode) {
-            patch.startNodeId = rootNode.id;
-            patch.startNodeText = rootNode.text || 'Untitled';
-            patch.currentParentId = session.currentParentNodeId || rootNode.id;
-            patch.message = '';
-          }
-        }
-        // Adopt the shared-session parent only if WE haven't just written a
-        // newer one locally (manual click racing a PUT) — and only while ON.
-        if (
-          session.currentParentNodeId &&
-          session.currentParentNodeId !== state.currentParentId &&
-          state.enabled &&
-          Date.now() - aiParentWriteTsRef.current > 4000
-        ) {
-          patch.currentParentId = session.currentParentNodeId;
-        }
-        // Keep the Start Node label in sync even when the board loads after
-        // the session was already adopted (panel ON before treeData existed).
-        if (
-          session.enabled &&
-          session.rootNodeId &&
-          state.startNodeId !== session.rootNodeId &&
-          !patch.startNodeText
-        ) {
-          const rn = findNodeById(treeDataRef.current, session.rootNodeId);
-          if (rn) {
-            patch.startNodeId = rn.id;
-            patch.startNodeText = rn.text || 'Untitled';
-          }
         }
       }
-      if (Object.keys(patch).some((k) => state[k] !== patch[k])) {
+      if (Object.keys(patch).some((k) => aiCaptureStateRef.current[k] !== patch[k])) {
         updateAiCapture(patch);
       }
 
@@ -1871,18 +1833,18 @@ export default function ThoughtFlowApp() {
         updateAiCapture({ message: 'Open a mind map first.' });
         return;
       }
-      if (!activeNode) {
-        updateAiCapture({ message: 'Select a node to start AI Capture.' });
+      const startId = captureStartId(aiCaptureStateRef.current, activeNode?.id);
+      const startNode = startId ? findNodeById(treeDataRef.current || treeData, startId) : null;
+      if (!startNode) {
+        updateAiCapture({ message: 'Choose a valid Start node using the target icon.' });
         return;
       }
       updateAiCapture({
         enabled: true,
-        startNodeId: activeNode.id,
-        startNodeText: activeNode.text || 'Untitled',
-        currentParentId: activeNode.id,
+        startNodeId: startNode.id,
+        startNodeText: startNode.text || 'Untitled',
         message: '',
       });
-      aiParentWriteTsRef.current = Date.now();
       // Arm the extension now: this wakes the worker, pins this board as the
       // only destination and initializes already-open AI tabs. No polling and
       // no reload of either side is required before the first question.
@@ -1908,8 +1870,8 @@ export default function ThoughtFlowApp() {
         await syncCaptureSession({
           enabled: true,
           direction: aiCaptureStateRef.current.direction,
-          rootNodeId: activeNode.id,
-          currentParentNodeId: activeNode.id,
+          rootNodeId: aiCaptureStateRef.current.startNodeId,
+          currentParentNodeId: aiCaptureStateRef.current.startNodeId,
         });
       } catch {
         updateAiCapture({ connected: false });
@@ -1929,7 +1891,7 @@ export default function ThoughtFlowApp() {
   }, [activeNode, treeData, updateAiCapture]);
 
   const handleAiCaptureToggle = useCallback(async (nextEnabled) => {
-    if (!nextEnabled || !treeData || !activeNode) {
+    if (!nextEnabled || !treeData) {
       if (!nextEnabled && captureSetupIntentRef.current) {
         captureSetupIntentRef.current = 'cancelled';
         setCaptureSetupOpen(false);
@@ -1937,10 +1899,18 @@ export default function ThoughtFlowApp() {
       return setAiCaptureEnabled(nextEnabled);
     }
     if (['checking', 'waiting'].includes(captureSetupIntentRef.current)) return;
+    // Freeze the first chosen destination before the async setup probe.
+    const startId = captureStartId(aiCaptureStateRef.current, activeNode?.id);
+    const startNode = startId ? findNodeById(treeDataRef.current || treeData, startId) : null;
+    if (!startNode) {
+      updateAiCapture({ message: 'Choose a valid Start node using the target icon.' });
+      return;
+    }
+    updateAiCapture({ startNodeId: startNode.id, startNodeText: startNode.text || 'Untitled', message: '' });
     captureSetupIntentRef.current = 'checking';
     const ready = await probeCaptureBridge();
     if (captureSetupIntentRef.current !== 'checking') return;
-    if (!treeDataRef.current || !findNodeById(treeDataRef.current, activeNode.id)) {
+    if (!treeDataRef.current || !findNodeById(treeDataRef.current, aiCaptureStateRef.current.startNodeId)) {
       captureSetupIntentRef.current = null;
       return;
     }
@@ -1980,19 +1950,18 @@ export default function ThoughtFlowApp() {
   }, [updateAiCapture]);
 
   const handleAiCaptureUseSelected = useCallback(() => {
-    if (!activeNode) {
+    const selected = activeNode?.id && treeDataRef.current ? findNodeById(treeDataRef.current, activeNode.id) : null;
+    if (!selected) {
       updateAiCapture({ message: 'Select a node to start AI Capture.' });
       return;
     }
     updateAiCapture({
-      startNodeId: activeNode.id,
-      startNodeText: activeNode.text || 'Untitled',
-      currentParentId: activeNode.id,
+      startNodeId: selected.id,
+      startNodeText: selected.text || 'Untitled',
       message: '',
     });
-    aiParentWriteTsRef.current = Date.now();
     if (aiCaptureStateRef.current.enabled) {
-      syncCaptureSession({ rootNodeId: activeNode.id, currentParentNodeId: activeNode.id }).catch(() => {});
+      syncCaptureSession({ rootNodeId: selected.id, currentParentNodeId: selected.id }).catch(() => {});
     }
   }, [activeNode, updateAiCapture]);
 
@@ -2155,14 +2124,7 @@ export default function ThoughtFlowApp() {
     setSelectedNodeIds(emptySet);
     setActiveNode(node);
 
-    // Manual selection moves the FIXED AI capture parent (only while capture is ON).
-    const capState = aiCaptureStateRef.current;
-    if (capState.enabled && capState.currentParentId !== node.id) {
-      aiParentWriteTsRef.current = Date.now();
-      updateAiCapture({ currentParentId: node.id });
-      syncCaptureSession({ currentParentNodeId: node.id }).catch(() => {});
-    }
-
+    // Editor selection must never change the locked AI Capture Start node.
     if (isSidebarOpen) {
       setActiveSection('inspector');
     }
@@ -4399,7 +4361,8 @@ export default function ThoughtFlowApp() {
           enabled={aiCapture.enabled}
           connected={aiCapture.connected}
           direction={aiCapture.direction}
-          startNodeText={aiCapture.startNodeText}
+          startNodeText={aiCapture.startNodeId ? (findNodeById(treeData, aiCapture.startNodeId)?.text || (findNodeById(treeData, aiCapture.startNodeId) ? 'Untitled' : 'Missing — reselect')) : ''}
+          startNodeLocked={!!aiCapture.startNodeId}
           captured={aiCapture.captured}
           message={aiCapture.message}
           onToggle={handleAiCaptureToggle}

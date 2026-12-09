@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import {captureStartId} from "../../src/utils/aiCapture.js";
+const read=p=>fs.readFileSync(new URL(p,import.meta.url),"utf8");
+const app=read("../../src/App.jsx"),core=read("../content/capture-core.js"),bg=read("../background.js");
+assert.equal(captureStartId({startNodeId:"AA",currentParentId:"B"},"C"),"AA");
+assert.equal(captureStartId({startNodeId:null},"C"),"C");
+assert.equal(captureStartId({startNodeId:"deleted"},"C"),"deleted");
+assert.equal(captureStartId({}),null);
+assert.doesNotMatch(app,/currentParentId:|state\.currentParentId|aiParentWriteTsRef/);
+assert.equal((app.match(/const parentId = captureStartId\(state\)/g)||[]).length,2);
+assert.doesNotMatch(app,/patch\.startNodeId|syncCaptureSession\(\{ currentParentNodeId: node\.id/);
+assert.doesNotMatch(read("../popup/popup.html")+read("../popup/popup.js"),/diagramCropBtn/);
+assert.match(core,/pickDiagramRegion\(result.token\)/);
+assert.match(core,/e\.isTrusted&&hoveredDiagram/);
+assert.doesNotMatch(core,/payload\.photos\s*=|captureAnswerPhotos\(/);
+assert.match(bg,/return \{ok:true,token\};/);
+console.log("Locked start and manual capture checks passed");

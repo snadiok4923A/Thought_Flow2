@@ -934,9 +934,10 @@
         if(!start)return;e.preventDefault();e.stopPropagation();
         const rect=bounds(e),viewport={width:innerWidth,height:innerHeight};
         clean();if(rect.width<32||rect.height<32){toast("Select a larger diagram area.");return;}
+        diagramBusyLocal=true;
         if(diagramUI)diagramUI.host.style.display="none";
         await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-        if(document.hidden||!state.sessionActive||!state.settings.captureEnabled||(selectors.getConversationId()||"")!==conv){if(diagramUI)diagramUI.host.style.display="";toast("Capture cancelled: page changed.");return;}
+        if(document.hidden||!state.sessionActive||!state.settings.captureEnabled||(selectors.getConversationId()||"")!==conv){diagramBusyLocal=false;if(diagramUI)diagramUI.host.style.display="";toast("Capture cancelled: page changed.");return;}
         try{
           const result=await chrome.runtime.sendMessage({type:"TF_CROP_DIAGRAM_REGION",token,rect,viewport,turn:{
             source:selectors.platform,conversationId:conv,question:pair.question,answer:pair.answer,
@@ -944,7 +945,7 @@
           }});
           toast(result?.ok?(result.duplicate?"Diagram already attached.":"Original diagram attached to Photos."):"Could not attach: "+(result?.reason||"no response"));
         }catch{toast("Diagram capture failed. Reload the extension.");}
-        finally{if(diagramUI)diagramUI.host.style.display="";}
+        finally{diagramBusyLocal=false;if(diagramUI)diagramUI.host.style.display="";}
       });
       window.addEventListener("keydown",key,true);window.addEventListener("resize",clean);document.addEventListener("visibilitychange",visibility);
       cancelDiagramPicker=clean;timer=setTimeout(clean,55000);
@@ -974,9 +975,15 @@
       const shadow=host.attachShadow({mode:"closed"});
       const style=document.createElement("style");
       style.textContent="button{font:600 12px system-ui;border:1px solid #8056b7;border-radius:9px;background:#21162d;color:#efe4ff;padding:8px 12px;cursor:pointer;pointer-events:auto;box-shadow:0 2px 12px #0005} button:focus-visible{outline:2px solid white} button:disabled{cursor:wait;opacity:.6}.glow{background:#731ccc;animation:tfPulse 1.8s ease-in-out infinite}@keyframes tfPulse{50%{box-shadow:0 0 15px #b16aff}}@media(prefers-reduced-motion:reduce){.glow{animation:none;box-shadow:0 0 12px #b16aff}}";
-      const floating=document.createElement("button");floating.type="button";floating.textContent="Capture";
-      floating.title="Capture a visible diagram; hover over a diagram to select it";
-      Object.assign(floating.style,{position:"absolute",right:"18px",bottom:"140px"});
+      const floating=document.createElement("button");floating.type="button";
+      floating.setAttribute("aria-label","Manual screenshot capture");
+      floating.title="Manual capture: drag to select any visible area";
+      const scanIcon=document.createElementNS("http://www.w3.org/2000/svg","svg");
+      scanIcon.setAttribute("viewBox","0 0 24 24");scanIcon.setAttribute("width","15");scanIcon.setAttribute("height","15");
+      scanIcon.setAttribute("fill","none");scanIcon.setAttribute("stroke","currentColor");scanIcon.setAttribute("stroke-width","1.8");scanIcon.setAttribute("stroke-linecap","round");scanIcon.setAttribute("stroke-linejoin","round");scanIcon.setAttribute("aria-hidden","true");
+      const corners=document.createElementNS("http://www.w3.org/2000/svg","path");corners.setAttribute("d","M4 8V5a1 1 0 0 1 1-1h3 M16 4h3a1 1 0 0 1 1 1v3 M20 16v3a1 1 0 0 1-1 1h-3 M8 20H5a1 1 0 0 1-1-1v-3 M8 12h8");
+      scanIcon.append(corners);floating.append(scanIcon,document.createTextNode("Capture"));
+      Object.assign(floating.style,{position:"absolute",right:"18px",bottom:"140px",display:"inline-flex",alignItems:"center",gap:"6px"});
       const outline=document.createElement("div");
       Object.assign(outline.style,{position:"absolute",border:"2px solid #a855f7",borderRadius:"7px",boxSizing:"border-box",display:"none",pointerEvents:"none"});
       const button=document.createElement("button");button.type="button";button.textContent="Capture diagram";
@@ -988,11 +995,22 @@
       document.documentElement.append(host);
       diagramUI={host,floating,outline,button,status};
       button.addEventListener("click",e=>{if(e.isTrusted&&hoveredDiagram)captureDiagramElement(hoveredDiagram);});
-      floating.addEventListener("click",e=>{
-        if(!e.isTrusted||diagramBusyLocal)return;
-        const choices=diagramItems.filter(item=>isDiagramReady(item)&&!wasDiagramCaptured(item)&&diagramRect(item));
-        if(choices.length===1)captureDiagramElement(choices[0]);
-        else setDiagramNotice(choices.length>1?"Hover over the diagram you want and click its Capture button.":"Open the whole diagram and wait for its note. For other visuals, use the extension's drag capture.");
+      floating.addEventListener("click",async e=>{
+        if(!e.isTrusted||diagramBusyLocal||cancelDiagramPicker)return;
+        if(!state.sessionActive||!state.settings.captureEnabled||selectors.isStreaming()){
+          setDiagramNotice("Turn capture ON and wait for the answer.");return;
+        }
+        diagramBusyLocal=true;
+        floating.disabled=true;
+        let result;
+        try{
+          result=await chrome.runtime.sendMessage({type:"TF_BEGIN_DIAGRAM_CROP"});
+        }catch{setDiagramNotice("Reload the extension and try again.");}
+        finally{diagramBusyLocal=false;floating.disabled=false;}
+        if(result?.ok && result.token && diagramUI?.floating===floating){
+          const picker=pickDiagramRegion(result.token);
+          if(!picker.ok)setDiagramNotice(picker.reason);
+        }else if(result)setDiagramNotice(result.reason||"Manual capture unavailable.");
       });
       return diagramUI;
     }
