@@ -243,6 +243,7 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                 <RotateCcw className="w-3 h-3" />
               </button>
             </div>
+            {naturalSize && <span className="text-[10px] font-mono text-zinc-400" title="Actual saved image pixel dimensions">{naturalSize.width} × {naturalSize.height} px</span>}
             <button
               type="button"
               onClick={() => { setSelectedPhoto(null); setLocalZoom(1); }}

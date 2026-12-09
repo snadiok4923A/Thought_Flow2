@@ -290,13 +290,173 @@
     });
   }
 
+  function parsePhotoSrcset(value, displayWidth=1) {
+    const result=[];
+    const input=String(value || "");
+    let i=0;
+    while(i<input.length && result.length<64){
+      while(i<input.length && /[\s,]/.test(input[i]))i++;
+      const start=i;
+      while(i<input.length && !/\s/.test(input[i]))i++;
+      let url=input.slice(start,i);
+      if(!url)break;
+      let descriptor="";
+      if(/,$/.test(url))url=url.replace(/,+$/,"");
+      else{
+        const begin=i;
+        while(i<input.length && input[i]!==",")i++;
+        descriptor=input.slice(begin,i).trim();
+      }
+      const match=/^(\d+(?:\.\d+)?)(w|x)$/.exec(descriptor);
+      if(!descriptor || (match && Number(match[1])>0)){
+        const score=match?(match[2]==="w"?Number(match[1]):Number(match[1])*displayWidth):displayWidth;
+        if(url)result.push({url,score});
+      }
+    }
+    return result;
+  }
+
+  function photoSourceCandidates(el) {
+    const doc=el.ownerDocument;
+    const width=Math.max(1,el.getBoundingClientRect?.().width || el.naturalWidth || 1);
+    const candidates=[];
+    const seen=new Set();
+    function add(raw,score){
+      if(!raw||typeof raw!=="string"||raw.length>12000000)return;
+      try{
+        const url=new URL(raw,doc.baseURI);
+        if(!["https:","http:","blob:","data:"].includes(url.protocol))return;
+        if(url.protocol==="http:" && url.origin!==doc.location.origin)return;
+        if(url.protocol==="data:" && !/^data:image\/(?:png|jpeg|webp);base64,/i.test(raw))return;
+        if(url.username||url.password)return;
+        if(seen.has(url.href))return;
+        seen.add(url.href);
+        candidates.push({url:url.href,score});
+      }catch{}
+    }
+    // Only explicit image sources from the live answer, never guessed URLs,
+    // generic link targets, page scripts, or hidden API endpoints.
+    for(const key of ["data-original","data-full-src","data-original-src","data-fullsize-src","data-hires","data-src"]){
+      add(el.getAttribute(key),100000);
+    }
+    const picture=el.parentElement?.localName==="picture"?el.parentElement:null;
+    if(picture){
+      for(const source of picture.querySelectorAll("source[srcset]")){
+        const media=source.getAttribute("media"),type=source.getAttribute("type");
+        if(media && !doc.defaultView.matchMedia(media).matches)continue;
+        if(type && !/^image\/(?:png|jpeg|webp)$/i.test(type))continue;
+        for(const x of parsePhotoSrcset(source.getAttribute("srcset"),width))add(x.url,x.score);
+        break;
+      }
+    }
+    for(const x of parsePhotoSrcset(el.getAttribute("srcset"),width))add(x.url,x.score);
+    // Keep the actually displayed source as a fallback even when srcset
+    // contains many alternatives.
+    const current=el.currentSrc || el.src;
+    add(el.getAttribute("src"),width);
+    add(current,width);
+    candidates.sort((a,b)=>b.score-a.score);
+    const currentUrl=(()=>{try{return new URL(current,doc.baseURI).href;}catch{return "";}})();
+    const currentCandidate=candidates.find(x=>x.url===currentUrl);
+    return [...candidates.filter(x=>x.url!==currentUrl).slice(0,3),...(currentCandidate?[currentCandidate]:[])];
+  }
+
+  function rasterMime(bytes) {
+    if(bytes.length>=8 && [137,80,78,71,13,10,26,10].every((b,i)=>bytes[i]===b))return "image/png";
+    if(bytes.length>=3 && bytes[0]===255 && bytes[1]===216 && bytes[2]===255)return "image/jpeg";
+    if(bytes.length>=12 && String.fromCharCode(...bytes.slice(0,4))==="RIFF" && String.fromCharCode(...bytes.slice(8,12))==="WEBP")return "image/webp";
+    return "";
+  }
+
+  async function fetchPhotoBlob(candidate,doc,signal){
+    // Existing browser access only: same-origin authentication, CORS for
+    // public cross-origin images, no new host permission or privileged proxy.
+    const parsed=new URL(candidate.url,doc.baseURI);
+    const response=await fetch(parsed.href,{signal,credentials:parsed.origin===doc.location.origin?"same-origin":"omit",referrerPolicy:"no-referrer",redirect:"error"});
+    if(!response.ok)return null;
+    const maxBytes=9*1024*1024;
+    const declared=Number(response.headers.get("content-length"));
+    if(declared>maxBytes || !response.body){try{await response.body?.cancel();}catch{}return null;}
+    const reader=response.body.getReader();
+    const chunks=[];
+    let length=0;
+    try{
+      while(true){
+        const {done,value}=await reader.read();
+        if(done)break;
+        length+=value.byteLength;
+        if(length>maxBytes){await reader.cancel();return null;}
+        chunks.push(value);
+      }
+    }finally{reader.releaseLock();}
+    const blob=new Blob(chunks);
+    const mime=rasterMime(new Uint8Array(await blob.slice(0,12).arrayBuffer()));
+    if(!mime || signal.aborted)return null;
+    return new Blob([blob],{type:mime});
+  }
+
+  function originalPhotoDataUrl(blob){
+    return new Promise(resolve=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(typeof reader.result==="string"?reader.result:"");
+      reader.onerror=reader.onabort=()=>resolve("");
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function bestOriginalPhoto(el){
+    if(typeof createImageBitmap!=="function")return null;
+    const controller=new AbortController();
+    const completed=[];
+    let closed=false;
+    let timer;
+    // All candidate reads share one short budget. A slow high-res source
+    // cannot stall the normal capture pipeline or create a background queue.
+    const work=photoSourceCandidates(el).map(async candidate=>{
+      let bitmap;
+      try{
+        const blob=await fetchPhotoBlob(candidate,el.ownerDocument,controller.signal);
+        if(!blob||closed)return;
+        bitmap=await createImageBitmap(blob);
+        if(closed || !bitmap.width || !bitmap.height || bitmap.width>8192 || bitmap.height>8192 || bitmap.width*bitmap.height>24000000)return;
+        // Ignore a mismatched art-directed image or an unrelated lazy source.
+        const sourceRatio=el.naturalWidth/el.naturalHeight;
+        const ratio=bitmap.width/bitmap.height;
+        if(Number.isFinite(sourceRatio) && Math.abs(Math.log(ratio/sourceRatio))>0.35)return;
+        if(bitmap.width*bitmap.height<el.naturalWidth*el.naturalHeight)return;
+        const url=blob.size<=Math.floor((PHOTO_DATA_LIMIT-64)*3/4)?await originalPhotoDataUrl(blob):"";
+        if(closed)return;
+        completed.push({bitmap,url:url.length<=PHOTO_DATA_LIMIT?url:"",mime:blob.type,width:bitmap.width,height:bitmap.height});
+        bitmap=null;
+      }catch{}finally{bitmap?.close();}
+    });
+    try{
+      await Promise.race([Promise.allSettled(work),new Promise(resolve=>{timer=setTimeout(resolve,1050);})]);
+    }finally{closed=true;clearTimeout(timer);controller.abort();}
+    completed.sort((a,b)=>b.width*b.height-a.width*a.height || Number(!!b.url)-Number(!!a.url));
+    const best=completed.shift()||null;
+    for(const item of completed)item.bitmap.close();
+    return best;
+  }
+
   async function rasterPhoto(item) {
     const {el,tag} = item;
     const doc = el.ownerDocument;
-    let image = el, temporary = null;
+    let image = el, temporary = null, original = null;
     try {
-      const sourceW = tag === "img" ? el.naturalWidth : tag === "canvas" ? el.width : item.width;
-      const sourceH = tag === "img" ? el.naturalHeight : tag === "canvas" ? el.height : item.height;
+      // Keep original compressed bytes exactly when they fit. If the largest
+      // available image is oversized, rasterize THAT bitmap rather than the
+      // low-resolution preview. SVG/canvas retain their existing path.
+      if(tag==="img"){
+        original=await bestOriginalPhoto(el);
+        if(original?.url){
+          const extension=original.mime==="image/jpeg"?"jpg":original.mime==="image/webp"?"webp":"png";
+          return {url:original.url,name:"Captured image."+extension};
+        }
+        if(original)image=original.bitmap;
+      }
+      const sourceW = tag === "img" ? original?.width || el.naturalWidth : tag === "canvas" ? el.width : item.width;
+      const sourceH = tag === "img" ? original?.height || el.naturalHeight : tag === "canvas" ? el.height : item.height;
       const dimensions = photoOutputSize(tag,sourceW,sourceH);
       if (!dimensions) return null;
       const w = dimensions.width, h = dimensions.height;
@@ -346,7 +506,7 @@
       if (!/^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(url) || url.length>PHOTO_DATA_LIMIT) return null;
       return { url, name: "Captured " + (tag==="img"?"image":"diagram") + "." + (url.startsWith("data:image/png")?"png":url.startsWith("data:image/jpeg")?"jpg":"webp") };
     } catch { return null; } // CORS-tainted or unsupported visuals never block text capture.
-    finally { if (temporary) URL.revokeObjectURL(temporary); }
+    finally { if (temporary) URL.revokeObjectURL(temporary); original?.bitmap.close(); }
   }
 
   async function captureAnswerPhotos(visuals) {
@@ -1074,5 +1234,5 @@
     tick(); // initial baseline
   }
 
-  globalThis.TFCapture = { start, richAnswer, answerVisuals, captureAnswerPhotos, photoOutputSize };
+  globalThis.TFCapture = { start, richAnswer, answerVisuals, captureAnswerPhotos, photoOutputSize, parsePhotoSrcset, photoSourceCandidates, rasterMime };
 })();

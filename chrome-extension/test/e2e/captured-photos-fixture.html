@@ -18,7 +18,20 @@ const bitmapSizes=await Promise.all(photos.map(async photo=>{
   const image=new Image(); image.src=photo.url; await image.decode();
   return {width:image.naturalWidth,height:image.naturalHeight};
 }));
+// Small rendered preview with a larger explicit responsive source. The
+// selected original bytes must be kept, not a PNG canvas re-encode.
+const hi=document.createElement("canvas"); hi.width=1200;hi.height=600;
+const hiCtx=hi.getContext("2d");hiCtx.fillStyle="#fff";hiCtx.fillRect(0,0,1200,600);hiCtx.fillStyle="#000";hiCtx.font="32px sans-serif";hiCtx.fillText("Original diagram",40,80);
+const hiUrl=hi.toDataURL("image/png");
+const smallUrl=c.toDataURL("image/png");
+const responsive=document.createElement("img");responsive.width=180;responsive.height=90;
+responsive.src=smallUrl;responsive.srcset=smallUrl+" 240w, "+hiUrl+" 1200w";responsive.sizes="180px";
+document.body.append(responsive);await responsive.decode();
+const highPhotos=await globalThis.TFCapture.captureAnswerPhotos(globalThis.TFCapture.answerVisuals([responsive]));
+const savedHigh=new Image();savedHigh.src=highPhotos[0]?.url||smallUrl;await savedHigh.decode();
 const checks={
+  originalSrcset: savedHigh.naturalWidth===1200 && savedHigh.naturalHeight===600,
+  originalBytes: highPhotos[0]?.url===hiUrl,
   highResolutionSvg:bitmapSizes[0]?.width===1600 && bitmapSizes[0]?.height===900,
   canvasNativeSize:bitmapSizes[1]?.width===240 && bitmapSizes[1]?.height===120,
   imageNativeSize:bitmapSizes[2]?.width===240 && bitmapSizes[2]?.height===120,
