@@ -1,22 +1,32 @@
 import React, { useEffect, useRef } from 'react';
-import { Bold, Italic, List, ZoomIn, ZoomOut } from 'lucide-react';
+import { Bold, Italic, List, ZoomIn, ZoomOut, ChevronLeft, ChevronRight } from 'lucide-react';
 import { hasTextContent } from '../utils/treeUtils';
-import { noteZoomDirection, stepNoteZoom } from '../utils/readMode';
-const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0, noteZoom = 1, onZoomChange, zoomShortcutsEnabled = false }) => {
+import { noteWheelZoomDirection, stepNoteZoom } from '../utils/readMode';
+const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0, noteZoom = 1, onZoomChange, zoomShortcutsEnabled = false, readNavigation = null, onNavigateReadNote }) => {
   const panelRef = useRef(null);
   const editorRef = useRef(null);
   const lastForceSyncKeyRef = useRef(forceSyncKey);
   useEffect(() => {
     if (!zoomShortcutsEnabled || !onZoomChange) return;
-    const onKeyDown = event => {
-      if (!panelRef.current?.matches(':hover') || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      const direction = noteZoomDirection(event);
+    const panel = panelRef.current;
+    if (!panel) return;
+    let lastStep = -Infinity;
+    const onWheel = event => {
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const direction = noteWheelZoomDirection(event);
       if (direction === null) return;
+      // Native non-passive handler suppresses browser zoom only inside Notes.
       event.preventDefault();
+      event.stopPropagation();
+      const now = performance.now();
+      // A mouse notch responds immediately; high-frequency trackpad events
+      // cannot race through the complete zoom range in a single gesture.
+      if (now - lastStep < 75) return;
+      lastStep = now;
       onZoomChange(previous => stepNoteZoom(previous, direction));
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    panel.addEventListener('wheel', onWheel, { passive: false });
+    return () => panel.removeEventListener('wheel', onWheel);
   }, [zoomShortcutsEnabled, onZoomChange]);
 
   useEffect(() => {
@@ -68,7 +78,7 @@ const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0, noteZoom =
   return (
     <div ref={panelRef} className="flex flex-col h-full border border-zinc-800 rounded-xl overflow-hidden bg-zinc-900/50">
       {/* Top Toolbar */}
-      <div className="flex items-center justify-between p-2 border-b border-zinc-800 bg-zinc-900">
+      <div className="flex shrink-0 items-center justify-between gap-1 p-2 border-b border-zinc-800 bg-zinc-900">
         <div className="flex items-center gap-1">
           <button 
             type="button"
@@ -98,13 +108,34 @@ const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0, noteZoom =
 
         </div>
 
+        {/* Read Mode navigation uses the existing toolbar's free center space. */}
+        {readNavigation && (
+          <nav aria-label="Read Mode note navigation" className="flex min-w-0 shrink-0 items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950/60 p-0.5">
+            <button type="button" disabled={!readNavigation.previous}
+              onClick={() => onNavigateReadNote?.('previous')}
+              aria-label="Previous note" aria-keyshortcuts="ArrowLeft"
+              title={readNavigation.previous ? `Previous: ${readNavigation.previous.text || 'Untitled'} (Left Arrow)` : 'First note'}
+              className="p-1 text-zinc-400 hover:text-purple-300 hover:bg-zinc-800 rounded disabled:opacity-30 disabled:cursor-not-allowed">
+              <ChevronLeft size={15} />
+            </button>
+            <span aria-live="polite" className="px-1 text-[10px] tabular-nums font-mono text-zinc-400 whitespace-nowrap">{readNavigation.index + 1}/{readNavigation.total}</span>
+            <button type="button" disabled={!readNavigation.next}
+              onClick={() => onNavigateReadNote?.('next')}
+              aria-label="Next note" aria-keyshortcuts="ArrowRight"
+              title={readNavigation.next ? `Next: ${readNavigation.next.text || 'Untitled'} (Right Arrow)` : 'Last note'}
+              className="p-1 text-zinc-400 hover:text-purple-300 hover:bg-zinc-800 rounded disabled:opacity-30 disabled:cursor-not-allowed">
+              <ChevronRight size={15} />
+            </button>
+          </nav>
+        )}
+
         {/* Right Side: Zoom Controls */}
         <div className="flex items-center space-x-1 bg-zinc-950/80 border border-zinc-800 rounded-lg p-0.5 shadow-sm">
           <button
             type="button"
             onClick={handleZoomOut}
             className="p-1 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition-colors cursor-pointer"
-            title="Zoom Out Notes (Ctrl + - while hovering)"
+            title="Zoom Out Notes (Ctrl + scroll down)"
           >
             <ZoomOut size={14} />
           </button>
@@ -120,7 +151,7 @@ const RichTextEditor = ({ initialContent, onChange, forceSyncKey = 0, noteZoom =
             type="button"
             onClick={handleZoomIn}
             className="p-1 text-zinc-400 hover:text-white rounded hover:bg-zinc-800 transition-colors cursor-pointer"
-            title="Zoom In Notes (Ctrl + + while hovering)"
+            title="Zoom In Notes (Ctrl + scroll up)"
           >
             <ZoomIn size={14} />
           </button>

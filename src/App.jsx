@@ -33,7 +33,7 @@ import { computeFormattedGroupPositions } from './utils/layoutUtils';
 import { formatFileSize, readClipboardAsFiles } from './utils/fileUtils';
 import { calculateConnectorPath } from './utils/geometryUtils';
 import RichTextEditor from './components/RichTextEditor';
-import { readSiblingNavigation, readNavigationDirection } from './utils/readMode';
+import { readSiblingNavigation, readNavigationDirection, clampNotesPanelWidth } from './utils/readMode';
 import NodePhotosManager from './components/NodePhotosManager';
 import FloatingMediaWindow from './components/FloatingMediaWindow';
 import PdfViewer from './components/PdfViewer';
@@ -2754,7 +2754,7 @@ export default function ThoughtFlowApp() {
 
 
 
-  // Resizable Node Inspector Sidebar (Drags left border, expandable up to half / 50% of the screen without merging)
+  // Resizable Node Inspector Sidebar (up to 60% of the viewport; keep the canvas visible)
   const handleSidebarResizeMouseDown = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -2764,6 +2764,7 @@ export default function ThoughtFlowApp() {
 
     const startX = e.clientX;
     const startWidth = sidebarWidth;
+    let latestWidth = startWidth;
     let rafId = null;
 
     const onMouseMove = (moveEvent) => {
@@ -2771,13 +2772,8 @@ export default function ThoughtFlowApp() {
       const dx = moveEvent.clientX - startX;
       // Calculate boundary so sidebar never merges or overlaps with the preview window
       const previewRightEdge = previewFile ? (24 + previewWidth + 24) : 0;
-      const maxAvailableForSidebar = previewFile 
-        ? Math.max(280, window.innerWidth - previewRightEdge)
-        : Math.floor(window.innerWidth * 0.5);
-
-      const maxW = Math.min(Math.floor(window.innerWidth * 0.5), maxAvailableForSidebar);
-      const minW = 280;
-      const newWidth = Math.max(minW, Math.min(maxW, Math.round(startWidth - dx)));
+      const newWidth = clampNotesPanelWidth(startWidth - dx, window.innerWidth, previewRightEdge);
+      latestWidth = newWidth;
 
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
@@ -2790,6 +2786,7 @@ export default function ThoughtFlowApp() {
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       if (rafId) cancelAnimationFrame(rafId);
+      setSidebarWidth(latestWidth);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
@@ -3988,7 +3985,7 @@ export default function ThoughtFlowApp() {
             transition: isSidebarResizing ? 'none' : 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s ease'
           }}
           className={`
-            absolute right-0 top-0 h-full max-w-[50vw] bg-[#0c0c0e]/95 backdrop-blur-xl flex flex-col z-20 transition-all duration-200
+            absolute right-0 top-0 h-full max-w-[60vw] bg-[#0c0c0e]/95 backdrop-blur-xl flex flex-col z-20 transition-all duration-200
             ${draggingNodeId ? 'pointer-events-none opacity-85' : ''}
             ${isGlobalDraggingFile && dragTargetZone === 'photos'
               ? 'border-l-2 border-purple-500 ring-2 ring-purple-500/80 shadow-[-10px_0_40px_rgba(168,85,247,0.5)]'
@@ -4004,7 +4001,7 @@ export default function ThoughtFlowApp() {
           <div
             onMouseDown={handleSidebarResizeMouseDown}
             className="absolute top-0 -left-2 w-4 h-full cursor-ew-resize hover:bg-purple-500/40 active:bg-purple-500/60 transition-colors z-30 group flex items-center justify-center"
-            title="Hold & drag left edge to resize Node Inspector (up to half of the screen)"
+            title="Hold & drag left edge to resize Notes panel (up to 60% of the screen)"
           >
             <div className="w-1 h-12 rounded-full bg-zinc-600 group-hover:bg-purple-400 group-hover:scale-y-125 transition-all opacity-0 group-hover:opacity-100 shadow-lg" />
           </div>
@@ -4197,32 +4194,14 @@ export default function ThoughtFlowApp() {
                 </div>
               )}
 
-              {isReadMode && (
-                <nav aria-label="Read Mode note navigation" className="flex shrink-0 items-center justify-between gap-2 px-4 py-2 border-b border-zinc-800 bg-zinc-900/60">
-                  <button type="button" disabled={!readNavigation.previous}
-                    onClick={() => navigateReadNote('previous')}
-                    title={readNavigation.previous ? `Previous: ${readNavigation.previous.text || 'Untitled'} (Left Arrow)` : 'First note'}
-                    aria-keyshortcuts="ArrowLeft"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:border-purple-500/50 disabled:opacity-30 disabled:cursor-not-allowed">
-                    <ChevronLeft className="w-4 h-4 text-purple-400" /> Previous
-                  </button>
-                  <span aria-live="polite" className="text-xs font-mono text-zinc-400 tabular-nums" title="Position among sibling notes">{readNavigation.index + 1} / {readNavigation.total}</span>
-                  <button type="button" disabled={!readNavigation.next}
-                    onClick={() => navigateReadNote('next')}
-                    title={readNavigation.next ? `Next: ${readNavigation.next.text || 'Untitled'} (Right Arrow)` : 'Last note'}
-                    aria-keyshortcuts="ArrowRight"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:border-purple-500/50 disabled:opacity-30 disabled:cursor-not-allowed">
-                    Next <ChevronRight className="w-4 h-4 text-purple-400" />
-                  </button>
-                </nav>
-              )}
-
               {/* Sidebar Content (Preserves Notes and Photos Preview state across tab switches) */}
               <div className="grow p-4 overflow-hidden relative">
                 <div className={`w-full h-full flex-col ${isReadMode || sidebarTab === 'notes' ? 'flex' : 'hidden'}`}>
                   <RichTextEditor 
                     key={`notes-${activeNode.id}`} 
                     initialContent={activeNode.notes}
+                    readNavigation={isReadMode ? readNavigation : null}
+                    onNavigateReadNote={navigateReadNote}
                     noteZoom={noteZoom}
                     onZoomChange={setNoteZoom}
                     zoomShortcutsEnabled={isSidebarOpen && (isReadMode || sidebarTab === 'notes') && !showClearWarningModal && !showImportWarningModal && !nodeToDelete && !importError}
