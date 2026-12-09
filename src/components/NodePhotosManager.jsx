@@ -1,11 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { photoFitSize } from '../utils/photoFitSize';
+import DiagramRebuild from './DiagramRebuild';
 import { Upload, Trash2, Maximize2, FileImage, ClipboardPaste, Plus, ZoomOut, ZoomIn, RotateCcw, X } from 'lucide-react';
 
 const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhoto }) => {
   const [selectedPhoto, setSelectedPhoto] = useState(null);
   const [localZoom, setLocalZoom] = useState(1);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [rebuildOpen, setRebuildOpen] = useState(false);
   const enhanced = !!selectedPhoto?.enhancedUrl && !showOriginal;
   const previewUrl = enhanced ? selectedPhoto.enhancedUrl : selectedPhoto?.url;
   const [isDraggingOver, setIsDraggingOver] = useState(false);
@@ -188,7 +190,7 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                 <img 
                   src={img.enhancedUrl || img.url} 
                   alt="Photo" 
-                  className={`w-full h-full ${img.name?.startsWith("Captured diagram") ? "object-contain" : "object-cover"} group-hover:scale-105 transition-transform duration-300 pointer-events-none`}
+                  className={`w-full h-full ${(img.name?.startsWith("Captured diagram") || img.name?.startsWith("Rebuilt diagram")) ? "object-contain" : "object-cover"} group-hover:scale-105 transition-transform duration-300 pointer-events-none`}
                 />
 
                 {/* Dark overlay on hover */}
@@ -212,6 +214,8 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
           </div>
         </div>
       )}
+
+      {rebuildOpen && selectedPhoto && <DiagramRebuild photo={selectedPhoto} onCancel={() => setRebuildOpen(false)} onSave={async files => { await onAddImages(files); setSelectedPhoto(null); }} />}
 
       {/* Inline Container Photo Preview (Clean view with ONLY Zoom and Close buttons) */}
       {selectedPhoto && (
@@ -247,6 +251,7 @@ const NodePhotosManager = ({ images = [], onAddImages, onDeleteImage, onViewPhot
                 <RotateCcw className="w-3 h-3" />
               </button>
             </div>
+            <button type="button" onClick={() => setRebuildOpen(true)} title="Redraw this diagram as a sharp PNG" className="rounded-md border border-purple-500/30 px-2 py-1 text-[10px] text-purple-300 hover:bg-purple-500/15">Rebuild</button>
             {selectedPhoto.enhancedUrl && (
               <button type="button" aria-pressed={enhanced}
                 onClick={() => { setNaturalSize(null); setShowOriginal(value => !value); }}
