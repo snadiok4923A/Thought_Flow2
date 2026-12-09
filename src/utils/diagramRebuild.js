@@ -1,8 +1,9 @@
 export function diagramPresets(){
   return {
-    firewall:{name:"Firewall / network",nodes:"internet | 1 | Internet | blue\nfirewall | 2 | Firewall | orange\nnetwork | 3 | Protected Internal Network\\nComputers • Servers • Database | green",edges:"internet > firewall | Safe traffic | green\ninternet > firewall | Harmful traffic | red | blocked\nfirewall > network | Allowed | green"},
+    firewall:{name:"Firewall / network",nodes:"internet | 1 | Internet | blue\nfirewall | 2 | Firewall | orange\nnetwork | 3 | Protected Internal Network\\nComputers • Servers • Database | green",edges:"internet > firewall | Safe traffic | green\ninternet > firewall | Harmful traffic (blocked) | red | blocked\nfirewall > network | Allowed | green"},
     cia:{name:"CIA triad",nodes:"c | 1 | Confidentiality | blue\ni | 2 | Integrity | green\na | 2 | Availability | orange",edges:"c > i\nc > a\ni > a"},
     nist:{name:"NIST cloud model",nodes:"root | 1 | NIST Cloud Model | blue\nfeatures | 2 | Essential characteristics | blue\nservices | 2 | Service models | green\ndeploy | 2 | Deployment models | orange\nf | 3 | On-demand self-service\\nBroad network access\\nResource pooling\\nRapid elasticity\\nMeasured service | blue\ns | 3 | SaaS\\nPaaS\\nIaaS | green\nd | 3 | Public cloud\\nPrivate cloud\\nCommunity cloud\\nHybrid cloud | orange",edges:"root > features\nroot > services\nroot > deploy\nfeatures > f\nservices > s\ndeploy > d"},
+    serviceModels:{"name":"IaaS / PaaS / SaaS","nodes":"iaas | 1 | IaaS | neutral\npaas | 1 | PaaS | neutral\nsaas | 1 | SaaS | neutral\niaaslayers | 2 | Applications\\nData\\nRuntime\\nMiddleware\\nOperating system\\nVirtualization\\nServers\\nStorage\\nNetworking | blue\npaaslayers | 2 | Applications\\nData\\nRuntime\\nMiddleware\\nOperating system\\nVirtualization\\nServers\\nStorage\\nNetworking | green\nsaaslayers | 2 | Applications\\nData\\nRuntime\\nMiddleware\\nOperating system\\nVirtualization\\nServers\\nStorage\\nNetworking | orange\niaasscope | 3 | User manages applications, data, runtime, middleware and OS | neutral\npaasscope | 3 | User manages applications and data | neutral\nsaasscope | 3 | Provider manages the full stack | neutral","edges":"iaas > iaaslayers\npaas > paaslayers\nsaas > saaslayers\niaaslayers > iaasscope\npaaslayers > paasscope\nsaaslayers > saasscope"},
     flow:{name:"Custom flowchart",nodes:"a | 1 | Start | blue\nb | 2 | Process | green\nc | 3 | Result | orange",edges:"a > b\nb > c"}
   };
 }
@@ -35,17 +36,16 @@ function wrapDiagramText(ctx,text,maxWidth){
   const lines=[];
   for(const paragraph of text.split("\n")){
     let line="";
-    for(const word of paragraph.split(/\s+/)){
-      const candidate=line?line+" "+word:word;
-      if(line&&ctx.measureText(candidate).width>maxWidth){lines.push(line);line="";}
+    for(const word of paragraph.split(/\s+/).filter(Boolean)){
+      const next=line?line+" "+word:word;
+      if(ctx.measureText(next).width<=maxWidth){line=next;continue;}
+      if(line){lines.push(line);line="";}
       for(const char of word){
         if(line&&ctx.measureText(line+char).width>maxWidth){lines.push(line);line="";}
         line+=char;
       }
-      // Reinsert spaces between words without splitting a word unnecessarily.
-      if(line)line+=" ";
     }
-    lines.push(line.trimEnd());
+    lines.push(line);
   }
   return lines;
 }

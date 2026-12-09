@@ -24,7 +24,11 @@ export default function DiagramRebuild({ photo, onCancel, onSave }) {
       const image=new Image();image.src=photo.enhancedUrl||photo.url;await image.decode();
       const result=await new globalThis.TextDetector().detect(image);
       if(!live.current)return;
-      setOcrText(result.map(item=>item.rawValue).filter(Boolean).join("\n"));
+      const recognized = result.map(item=>item.rawValue).filter(Boolean).join("\n");
+      setOcrText(recognized);
+      const text = recognized.toLowerCase();
+      const match = [["firewall",["firewall","internet","network"]],["cia",["confidentiality","integrity","availability"]],["nist",["nist","cloud","elasticity"]],["serviceModels",["iaas","paas","saas"]]].find(([,terms])=>terms.every(term=>text.includes(term)));
+      if(match)choose(match[0]);
       setOcrStatus(result.length?"Check the detected text against the original before rebuilding.":"No readable text detected. Enter labels manually.");
     }catch{if(live.current)setOcrStatus("OCR could not read this image. Enter labels manually.");}
   };
