@@ -664,6 +664,12 @@
       try {
         if (!selectors.isSupportedPage()) return;
 
+        // StudyFlow ownership lock: a ChatGPT turn driven by QuestionFlow belongs
+        // to QuestionFlow and must not also become a ThoughtFlow capture node.
+        try {
+          if (globalThis.__studyflowQfTurn && Date.now() < globalThis.__studyflowQfTurn.until) return;
+        } catch { /* optional lock */ }
+
         // Capture stopped by the website: do no work at all until re-armed.
         if (!state.sessionActive) return;
 

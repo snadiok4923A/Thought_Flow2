@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "ThoughtFlow AI Capture",
-  "version": "1.4.3",
-  "description": "Live Q+A capture for AI chats with automatic board routing; Notes remains a manual editor.",
+  "name": "StudyFlow",
+  "version": "2.0.0",
+  "description": "One companion for ThoughtFlow and QuestionFlow: live AI-chat capture for ThoughtFlow and question automation for QuestionFlow.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsCPBJpHa88UkSzvPB1NoOXx6DFCk3Em5q4IaONm0nRNLRja0bX3aTUkaWCtBNFc4XO/3O0G6HbKMq4JjyNANNUCbsOq4XbUOTWxzKgvDWqvCMkXJ0qjC1KFGqhW8marWbyCogAFS2Tzvng6ukY0i0CmxTbeSwxIZMNDkWIHVjJ8PZ2P58So50xbup6YpgvdF8CTCcblH+RV0uZs7HvBJctOJJaRz0+sLXu4N4j6emxe+aB4mgxWJaK7MOaHf6JRrsddOxUVdVlbVk+/W+X0QV3P9ISAbXMVtxvtgYoGT4cQoF887NDd1csh4gKNTkBHec/2Ur8bMbU1hmiOWCwFWbwIDAQAB",
   "permissions": [
     "storage",
     "alarms",
@@ -42,6 +43,7 @@
     "https://chat.z.ai/*",
     "https://chat.minimax.io/*",
     "https://snadiok4923a.github.io/Thought_Flow2/*",
+    "https://snadiok4923a.github.io/QuestionFlow/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
   ],
@@ -60,7 +62,8 @@
         "content/selectors-generic.js",
         "content/selectors-chatgpt.js",
         "content/selectors-universal.js",
-        "content/universal.js"
+        "content/universal.js",
+        "content/qf-chatgpt.js"
       ],
       "run_at": "document_idle"
     },
@@ -128,11 +131,22 @@
         "content/thoughtflow-bridge.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://snadiok4923a.github.io/QuestionFlow/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content/site-bridge.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "ThoughtFlow AI Capture",
+    "default_title": "StudyFlow",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

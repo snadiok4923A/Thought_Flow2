@@ -2,16 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>ThoughtFlow AI Capture</title>
+    <title>StudyFlow</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <header>
       <div class="brand">
-        <span class="logo" id="developerLogo" title="Shift-click for developer tools">⬡</span>
+        <span class="logo" id="developerLogo" title="Shift-click for developer tools"><img src="../icons/icon32.png" alt="" width="22" height="22" /></span>
         <div>
-          <h1>ThoughtFlow AI Capture</h1>
-          <p class="sub" id="extensionVersion">Exact Q+A → one mind-map node</p>
+          <h1>StudyFlow</h1>
+          <p class="sub" id="extensionVersion">ThoughtFlow capture · QuestionFlow automation</p>
         </div>
       </div>
     </header>
@@ -66,6 +66,30 @@
       <section class="row">
         <span class="label">Live captured</span>
         <span class="value mono" id="capturedCount">–</span>
+      </section>
+
+      <section class="qf-section" aria-label="QuestionFlow companion">
+        <div class="qf-heading">QuestionFlow</div>
+        <div class="row">
+          <span class="label">QuestionFlow tab</span>
+          <span class="value"><span id="qfSiteDot" class="dot off"></span><span id="qfSiteText">Checking…</span></span>
+        </div>
+        <div class="row">
+          <span class="label">ChatGPT tab</span>
+          <span class="value"><span id="qfChatDot" class="dot off"></span><span id="qfChatText">Checking…</span></span>
+        </div>
+        <div class="qf-queue">
+          <p class="qf-eyebrow" id="qfQueueLine">No queue</p>
+          <p class="qf-question" id="qfQuestionText">Open QuestionFlow and extract a document to begin.</p>
+        </div>
+        <div class="qf-controls">
+          <button id="qfStartBtn" class="secondary" type="button">Start</button>
+          <button id="qfNextBtn" class="secondary" type="button">Next</button>
+          <button id="qfPauseBtn" class="secondary" type="button">Pause</button>
+          <button id="qfResumeBtn" class="secondary" type="button">Resume</button>
+          <button id="qfStopBtn" class="secondary qf-danger" type="button">Stop</button>
+        </div>
+        <button id="qfOpenSite" class="secondary" type="button">Open QuestionFlow</button>
       </section>
 
       <!-- Hidden in the normal popup; accessible via Shift-click on the logo

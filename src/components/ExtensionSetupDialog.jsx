@@ -84,19 +84,19 @@ export default function ExtensionSetupDialog({ onCancel, onConnected }) {
         <div className="flex items-start gap-3">
           <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 p-2.5 text-purple-300"><Puzzle size={22} /></div>
           <div className="min-w-0 flex-1">
-            <h2 id="extension-setup-title" className="text-base font-semibold">Enable AI Chat Capture</h2>
-            <p id="extension-setup-description" className="mt-1 text-xs leading-relaxed text-zinc-400">Install the ThoughtFlow extension once to capture AI conversations in your mind map.</p>
+            <h2 id="extension-setup-title" className="flex items-center gap-2 text-base font-semibold"><img src={import.meta.env.BASE_URL + "studyflow-logo.svg"} alt="" className="h-5 w-5 rounded" />Install StudyFlow</h2>
+            <p id="extension-setup-description" className="mt-1 text-xs leading-relaxed text-zinc-400">Install the StudyFlow extension once. It works on both ThoughtFlow and QuestionFlow.</p>
           </div>
           <button type="button" aria-label="Close setup" onClick={onCancel} className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"><X size={18} /></button>
         </div>
         {!browser.supported && <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-300">Use a desktop Chromium browser such as Chrome or Edge for unpacked installation.</p>}
-        <a href={extensionDownloadUrl(import.meta.env.BASE_URL, extensionManifest.version)} download="thoughtflow-capture.zip" className="flex items-center justify-center gap-2 rounded-lg bg-purple-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-purple-500">
-          <Download size={16} /> Download Extension
+        <a href={extensionDownloadUrl(import.meta.env.BASE_URL, extensionManifest.version)} download="StudyFlow.zip" className="flex items-center justify-center gap-2 rounded-lg bg-purple-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-purple-500">
+          <Download size={16} /> Download StudyFlow
         </a>
         <div className="space-y-2 border-t border-white/10 pt-3 text-xs leading-relaxed text-zinc-300">
           <h3 className="font-semibold text-zinc-100">Installation steps</h3>
           <ol className="list-decimal space-y-2 pl-5">
-            <li>Extract the downloaded ZIP (Extract All).</li>
+            <li>Extract the downloaded StudyFlow.zip (Extract All).</li>
             <li>Copy and open this address in a new browser tab:
               <div className="mt-1 flex items-center gap-1.5">
                 <code className="min-w-0 flex-1 select-all break-all rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-purple-200">{browser.url}</code>
@@ -104,7 +104,7 @@ export default function ExtensionSetupDialog({ onCancel, onConnected }) {
               </div>
             </li>
             <li>Enable <strong>Developer mode</strong>.</li>
-            <li>Click <strong>Load unpacked</strong> and select the extracted <strong>thoughtflow-capture</strong> folder containing manifest.json. Do not select the ZIP.</li>
+            <li>Click <strong>Load unpacked</strong> and select the extracted <strong>StudyFlow</strong> folder containing manifest.json. Do not select the ZIP.</li>
           </ol>
         </div>
         <div className="space-y-2 border-t border-white/10 pt-3">

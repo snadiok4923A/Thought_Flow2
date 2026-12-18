@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { probeCaptureBridge, getCaptureBridgeInfo, needsExtensionUpdate, extensionDownloadUrl } from "../src/utils/extensionSetup.js";
 
@@ -46,7 +47,7 @@ test("bridge setup recognizes missing, legacy, live, and stale extensions", asyn
 
 test("public ZIP includes the manifest and scripts, excludes tests and hosted credentials", () => {
   execFileSync(process.execPath, ["scripts/build-extension-download.mjs"]);
-  const zip = fs.readFileSync("public/thoughtflow-capture.zip");
+  const zip = fs.readFileSync("public/StudyFlow.zip");
   const entries = new Map();
   let offset = 0;
   while (zip.readUInt32LE(offset) === 0x04034b50) {
@@ -60,9 +61,20 @@ test("public ZIP includes the manifest and scripts, excludes tests and hosted cr
   assert.equal(zip.readUInt32LE(offset), 0x02014b50);
   assert.equal(zip.readUInt32LE(zip.length - 22), 0x06054b50);
   assert.equal(zip.readUInt16LE(zip.length - 12), entries.size);
-  const prefix = "thoughtflow-capture/";
+  const prefix = "StudyFlow/";
   const manifest = JSON.parse(entries.get(prefix + "manifest.json").toString());
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.name, "StudyFlow");
+  assert.ok(manifest.key, "fixed extension key for one stable identity");
+  assert.ok(manifest.content_scripts.some((s) => s.js.includes("content/site-bridge.js")), "QuestionFlow site bridge included");
+  assert.ok(manifest.content_scripts.some((s) => s.js.includes("content/qf-chatgpt.js")), "QuestionFlow ChatGPT automation included");
+  assert.ok(manifest.content_scripts.some((s) => s.js.includes("content/thoughtflow-bridge.js")), "ThoughtFlow bridge included");
+  assert.ok(entries.has(prefix + "qf-background.js"), "QuestionFlow background handlers included");
+  assert.ok(entries.has(prefix + "manifest.firefox.json"), "Firefox manifest included");
+  const qfZip = fs.readFileSync("../QuestionFlow/public/StudyFlow.zip");
+  const hash = (buffer) => createHash("sha256").update(buffer).digest("hex");
+  assert.equal(hash(zip), hash(qfZip), "both websites ship the identical StudyFlow.zip");
+  assert.equal(fs.existsSync("public/thoughtflow-capture.zip"), false, "old package removed");
   for (const script of [manifest.background.service_worker, ...manifest.content_scripts.flatMap((s) => s.js), manifest.action.default_popup]) {
     assert.ok(entries.has(prefix + script), script);
   }
@@ -78,5 +90,5 @@ test("extension update check handles legacy, older, equal, and newer versions", 
     ["1.3", "1.3.0", false], ["1.2.99", "1.3.0", true],
     ["invalid", "1.3.2", true], ["1.3.2", "invalid", false],
   ]) assert.equal(needsExtensionUpdate(installed, latest), expected);
-  assert.equal(extensionDownloadUrl("/Thought_Flow2/", "1.3.2"), "/Thought_Flow2/thoughtflow-capture.zip?v=1.3.2");
+  assert.equal(extensionDownloadUrl("/Thought_Flow2/", "1.3.2"), "/Thought_Flow2/StudyFlow.zip?v=1.3.2");
 });

@@ -9,6 +9,9 @@
 // Conversation text is never written to console logs.
 
 importScripts("hosted-config.js", "utils/debug.js", "utils/api.js");
+// StudyFlow: the QuestionFlow companion handlers live in a second worker file.
+// Firefox loads it from manifest.firefox.json background.scripts instead.
+if (typeof importScripts === "function") importScripts("qf-background.js");
 
 // NOTE: Chrome match patterns do NOT support ports — "http://localhost/*"
 // matches localhost on ANY port (5173, 5174, …). Never use :5173 here.

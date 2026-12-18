@@ -1,4 +1,4 @@
-// ThoughtFlow AI Capture — popup logic.
+// StudyFlow — unified popup logic (ThoughtFlow capture + QuestionFlow automation).
 // Two switches gate capture: this popup (extension) + the website panel (ThoughtFlow).
 // Direction here writes to the shared backend session, so future nodes use it.
 
@@ -391,3 +391,78 @@ $("quickAddBtn").addEventListener("click", async () => {
 chrome.storage.local.get({ tfDebugLog: [] }, (r) => renderEvents(r.tfDebugLog.slice(-15).reverse()));
 
 init();
+
+// ---- StudyFlow: QuestionFlow section ---------------------------------------
+// Drives the QuestionFlow queue through the same QF_ messages as the old
+// QuestionFlow companion popup. Kept separate from the ThoughtFlow handlers.
+const qfEl = (id) => document.getElementById(id);
+const qfControls = {
+  start: qfEl("qfStartBtn"),
+  next: qfEl("qfNextBtn"),
+  pause: qfEl("qfPauseBtn"),
+  resume: qfEl("qfResumeBtn"),
+  stop: qfEl("qfStopBtn"),
+};
+
+function qfDot(node, state) {
+  if (node) node.className = `dot ${state}`;
+}
+function qfText(node, text) {
+  if (node) node.textContent = text;
+}
+
+function qfRender(status) {
+  const state = status && status.state ? status.state : null;
+  const siteOpen = Boolean(status && status.siteOpen);
+  const chatOpen = Boolean(status && status.chatGptOpen);
+  const running = Boolean(state && state.running);
+  const total = state ? Number(state.total) || 0 : 0;
+  qfDot(qfEl("qfSiteDot"), siteOpen ? "on" : "off");
+  qfText(qfEl("qfSiteText"), siteOpen ? "Connected" : "Not found");
+  qfDot(qfEl("qfChatDot"), chatOpen ? "on" : siteOpen ? "warn" : "off");
+  qfText(qfEl("qfChatText"), chatOpen ? "Detected" : siteOpen ? "Open a ChatGPT tab" : "—");
+  if (!state || !total) {
+    qfText(qfEl("qfQueueLine"), "No queue");
+    qfText(qfEl("qfQuestionText"), "Open QuestionFlow and extract a document to begin.");
+  } else {
+    const index = Number(state.index) || 0;
+    qfText(qfEl("qfQueueLine"), `Question ${index} of ${total} · ${Number(state.completed) || 0} completed`);
+    qfText(qfEl("qfQuestionText"), state.question || "No question selected.");
+  }
+  qfControls.start.disabled = !siteOpen || running || !total;
+  qfControls.next.disabled = !siteOpen || !total;
+  qfControls.pause.disabled = !siteOpen || !running;
+  qfControls.resume.disabled = !siteOpen || running || !total;
+  qfControls.stop.disabled = !siteOpen || (!running && !total);
+}
+
+async function qfRefresh() {
+  let status = null;
+  try {
+    status = await chrome.runtime.sendMessage({ type: "QF_POPUP_STATUS" });
+  } catch {
+    status = null;
+  }
+  qfRender(status && status.ok ? status : { siteOpen: false, chatGptOpen: false, state: null });
+}
+
+async function qfCommand(name) {
+  try {
+    await chrome.runtime.sendMessage({ type: "QF_COMMAND", command: name });
+  } catch { /* background restarting */ }
+  setTimeout(qfRefresh, 350);
+}
+
+qfControls.start.addEventListener("click", () => qfCommand("start"));
+qfControls.next.addEventListener("click", () => qfCommand("next"));
+qfControls.pause.addEventListener("click", () => qfCommand("pause"));
+qfControls.resume.addEventListener("click", () => qfCommand("resume"));
+qfControls.stop.addEventListener("click", () => qfCommand("stop"));
+qfEl("qfOpenSite").addEventListener("click", async () => {
+  try { await chrome.runtime.sendMessage({ type: "QF_OPEN_SITE" }); } catch { /* ignore */ }
+  setTimeout(qfRefresh, 400);
+});
+
+qfRefresh();
+const qfTimer = setInterval(qfRefresh, 2500);
+window.addEventListener("unload", () => clearInterval(qfTimer));

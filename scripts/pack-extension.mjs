@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Build a distributable ThoughtFlow AI Capture extension zip with a
+// Build a distributable StudyFlow extension zip with a
 // hosted capture API baked in (zero-config for end users).
 //
 // Usage:
@@ -7,8 +7,8 @@
 //   HOSTED_API_BASE=https://<your-app>.onrender.com/api HOSTED_TOKEN=<token> node scripts/pack-extension.mjs
 //
 // Output:
-//   dist-extension/thoughtflow-capture/   (load-unpacked folder)
-//   dist-extension/thoughtflow-capture.zip (share / upload to Web Store)
+//   dist-extension/StudyFlow/   (load-unpacked folder)
+//   dist-extension/StudyFlow.zip (share / upload to Web Store)
 //
 // The hosted apiBase + token are written into hosted-config.js and the
 // hosted origin is added to manifest.json host_permissions, so a fresh
@@ -28,8 +28,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const srcDir = path.join(root, "chrome-extension");
 const outRoot = path.join(root, "dist-extension");
-const outDir = path.join(outRoot, "thoughtflow-capture");
-const zipPath = path.join(outRoot, "thoughtflow-capture.zip");
+const outDir = path.join(outRoot, "StudyFlow");
+const zipPath = path.join(outRoot, "StudyFlow.zip");
 
 function arg(name) {
   const i = process.argv.indexOf(name);
@@ -93,7 +93,7 @@ fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 // on Windows use Git Bash or PowerShell's Compress-Archive instead).
 fs.rmSync(zipPath, { force: true });
 try {
-  execSync(`zip -r -q "${zipPath}" thoughtflow-capture`, { cwd: outRoot, stdio: "inherit" });
+  execSync(`zip -r -q "${zipPath}" StudyFlow`, { cwd: outRoot, stdio: "inherit" });
 } catch {
   console.error(
     "\n`zip` CLI not found. The load-unpacked folder is ready at:\n" +

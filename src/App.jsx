@@ -46,6 +46,13 @@ import MergeControl from './components/MergeControl';
 import { mergeMindMap } from './utils/mergeMindMap';
 import { probeCaptureBridge } from './utils/extensionSetup';
 import {
+  applyChapterDelivery,
+  applyEnsureChapter,
+  readNotesLedger,
+  saveNotesLedger,
+  toNotesAck
+} from './utils/questionflowNotes';
+import {
   fetchCaptureSync,
   putCaptureSession,
   ackCaptureItem,
@@ -1754,6 +1761,70 @@ export default function ThoughtFlowApp() {
       window.removeEventListener('message', onMessage);
     };
   }, [flushPendingTextEditHistory, pushSnapshotToUndo, collapsedNodeIds, updateAiCapture]);
+
+  // ---- QuestionFlow chapter notes (separate channel, no AI Capture state) ----
+  // The QuestionFlow extension relays one message per question through its own
+  // content/thoughtflow-bridge.js. Each chapter is ONE note; every question and
+  // answer of that chapter is appended inside the same note in order. Normal
+  // AI Chat Capture messages and ledgers are untouched.
+  useEffect(() => {
+    const ack = (requestId, result) => {
+      window.postMessage({ source: 'questionflow-notes-ack', requestId, result }, window.location.origin);
+    };
+    const onMessage = (event) => {
+      if (event.source !== window) return;
+      const data = event.data;
+      if (!data || typeof data.source !== 'string') return;
+      if (data.source !== 'questionflow-notes-ping' &&
+          data.source !== 'questionflow-notes-deliver' &&
+          data.source !== 'questionflow-notes-ensure-chapter') return;
+      const requestId = data.requestId;
+      if (data.source === 'questionflow-notes-ping') {
+        const tree = treeDataRef.current;
+        ack(requestId, {
+          received: true,
+          ok: true,
+          ready: true,
+          hasBoard: Boolean(tree),
+          boardTitle: tree && typeof tree.text === 'string' ? tree.text : ''
+        });
+        return;
+      }
+      const tree = treeDataRef.current;
+      if (!tree) {
+        ack(requestId, { received: true, ok: false, reason: 'no-board' });
+        return;
+      }
+      const payload = data.payload || {};
+      const direction = aiCaptureStateRef.current?.direction || 'right';
+      const ledger = readNotesLedger();
+      let result;
+      try {
+        result = data.source === 'questionflow-notes-deliver'
+          ? applyChapterDelivery({ tree, ledger, payload, direction })
+          : applyEnsureChapter({ tree, ledger, payload, direction });
+      } catch (err) {
+        console.error('[QuestionFlow Notes] Import failed:', err && err.message, err);
+        ack(requestId, { received: true, ok: false, reason: 'error' });
+        return;
+      }
+      if (result.changed && result.tree) {
+        flushPendingTextEditHistory();
+        pushSnapshotToUndo(cloneMindMapState(tree, collapsedNodeIds));
+        treeDataRef.current = result.tree;
+        setTreeData(result.tree);
+        if (result.updatedNodeId) {
+          const fresh = findNodeById(result.tree, result.updatedNodeId);
+          setActiveNode(prev => (prev && prev.id === result.updatedNodeId && fresh ? fresh : prev));
+        }
+        setHasUnsavedChanges(true);
+      }
+      if (result.ledger) saveNotesLedger(result.ledger);
+      ack(requestId, { received: true, ...toNotesAck(result) });
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [flushPendingTextEditHistory, pushSnapshotToUndo, collapsedNodeIds]);
 
   // Poll the capture backend: adopt shared-session changes (popup direction,
   // connection, counters) and create nodes for newly completed Q+A pairs.

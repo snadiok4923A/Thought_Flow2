@@ -12,6 +12,10 @@
 // Idempotent: static manifest injection and scripting.executeScript recovery
 // may both run. Install message listeners only once in the isolated world.
 (function () {
+  // StudyFlow runs on both websites. This bridge only belongs to ThoughtFlow.
+  // ThoughtFlow is served under /Thought_Flow2/ on localhost and GitHub Pages.
+  const sitePath = String((globalThis.location && globalThis.location.pathname) || "");
+  if (sitePath && !/^\/Thought_Flow2(?:\/|$)/.test(sitePath)) return;
   if (globalThis.__tfBridgeStarted) {
     document.documentElement.setAttribute("data-thoughtflow-bridge", "ready");
     window.postMessage({ source: "thoughtflow-bridge-ready" }, "*");
@@ -22,6 +26,9 @@
 // Use a DOM attribute (shared with the page) for presence detection.
 document.documentElement.setAttribute("data-thoughtflow-bridge", "ready");
 document.documentElement.setAttribute("data-thoughtflow-bridge-probe", "1");
+document.documentElement.setAttribute("data-companion-extension", "ready");
+document.documentElement.setAttribute("data-companion-protocol", "1");
+try { document.documentElement.setAttribute("data-companion-version", chrome.runtime.getManifest().version); } catch {}
 window.postMessage({ source: "thoughtflow-bridge-ready" }, "*");
 
 // ---- Session arming (no chat content is exchanged) --------------------------
@@ -86,6 +93,22 @@ window.addEventListener("pageshow", (event) => {
 window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== window.location.origin) return;
   const data = event.data;
+  if (data?.source === "companion-probe" && typeof data.nonce === "string") {
+    try {
+      if (!chrome.runtime.id) return;
+      const version = chrome.runtime.getManifest?.()?.version || "";
+      window.postMessage({
+        source: "companion-status",
+        nonce: data.nonce,
+        protocol: 1,
+        version,
+        site: "thoughtflow",
+        active: true,
+        capabilities: { capture: true, automation: false, notes: true }
+      }, window.location.origin);
+    } catch { /* invalidated extension context */ }
+    return;
+  }
   if (data?.source !== "thoughtflow-setup-ping" || typeof data.nonce !== "string") return;
   try {
     if (!chrome.runtime.id) return; // extension disabled/uninstalled
@@ -143,12 +166,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     );
     return true;
   }
+  // QuestionFlow chapter notes: relay one note message from the extension
+  // background to the ThoughtFlow page and return its acknowledgement.
+  if (msg.type === "TF_NOTES_PING" || msg.type === "TF_NOTES_ENSURE_CHAPTER" || msg.type === "TF_NOTES_DELIVER") {
+    const requestId = msg.requestId || `notes-${Date.now()}`;
+    awaitAck(requestId, sendResponse);
+    const source = msg.type === "TF_NOTES_PING" ? "questionflow-notes-ping"
+      : msg.type === "TF_NOTES_ENSURE_CHAPTER" ? "questionflow-notes-ensure-chapter"
+      : "questionflow-notes-deliver";
+    window.postMessage({ source, requestId, payload: msg.payload }, window.location.origin);
+    return true;
+  }
 });
 
 window.addEventListener("message", (event) => {
   if (event.source !== window) return;
   const data = event.data;
-  if (!data || data.source !== "thoughtflow-capture-ack") return;
+  if (!data || (data.source !== "thoughtflow-capture-ack" && data.source !== "questionflow-notes-ack")) return;
   const entry = pending.get(data.requestId);
   if (entry) {
     pending.delete(data.requestId);

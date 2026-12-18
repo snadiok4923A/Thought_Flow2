@@ -15,22 +15,28 @@ export function needsExtensionUpdate(installed, latest) {
   return false;
 }
 
+export const STUDYFLOW_ZIP = "StudyFlow.zip";
+
 export function extensionDownloadUrl(base, version) {
-  return base + "thoughtflow-capture.zip" +
+  return base + STUDYFLOW_ZIP +
     (versionParts(version) ? "?v=" + encodeURIComponent(version) : "");
 }
 
 // New extensions answer a per-request liveness probe. Older installed builds
 // retain their existing DOM-ready marker for backwards compatibility.
-export async function getCaptureBridgeInfo(timeoutMs = 500) {
+export async function getCaptureBridgeInfo(timeoutMs = 600) {
   const missing = { connected: false, version: null };
   if (typeof window === "undefined" || typeof document === "undefined") return missing;
   const root = document.documentElement;
   if (!root) return missing;
-  if (root.getAttribute("data-thoughtflow-bridge-probe") !== "1") {
+  const companionReady = root.getAttribute("data-companion-extension") === "ready" &&
+    root.getAttribute("data-companion-protocol") === "1";
+  if (root.getAttribute("data-thoughtflow-bridge-probe") !== "1" && !companionReady) {
     return { connected: root.getAttribute("data-thoughtflow-bridge") === "ready", version: null };
   }
-  const nonce = globalThis.crypto.randomUUID();
+  const nonce = globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : `probe-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   return new Promise((resolve) => {
     const finish = (ready, version = null) => {
       clearTimeout(timer);
@@ -40,14 +46,17 @@ export async function getCaptureBridgeInfo(timeoutMs = 500) {
       resolve({ connected: ready, version: ready && versionParts(version) ? version : null });
     };
     const receive = (event) => {
-      if (event.source === window && event.origin === window.location.origin &&
-          event.data?.source === "thoughtflow-setup-pong" && event.data.nonce === nonce) {
-        finish(true, event.data.version);
-      }
+      if (!event || event.source !== window || event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (!data || data.nonce !== nonce) return;
+      if (data.source === "thoughtflow-setup-pong") finish(true, data.version);
+      else if (data.source === "companion-status" && data.site === "thoughtflow") finish(true, data.version);
     };
     const timer = setTimeout(() => finish(false), timeoutMs);
     window.addEventListener("message", receive);
     try {
+      // Unified StudyFlow probe first, legacy ThoughtFlow probe for older installs.
+      window.postMessage({ source: "companion-probe", protocol: 1, site: "thoughtflow", nonce }, window.location.origin);
       window.postMessage({ source: "thoughtflow-setup-ping", nonce }, window.location.origin);
     } catch {
       finish(false);

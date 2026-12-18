@@ -1,0 +1,171 @@
+{
+  "manifest_version": 3,
+  "name": "StudyFlow",
+  "version": "2.0.0",
+  "description": "One companion for ThoughtFlow and QuestionFlow: live AI-chat capture for ThoughtFlow and question automation for QuestionFlow.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "studyflow@studyflow.local",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "tabs",
+    "scripting",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://gemini.google.com/*",
+    "https://arena.ai/*",
+    "https://www.arena.ai/*",
+    "https://lmarena.ai/*",
+    "https://www.lmarena.ai/*",
+    "https://chat.lmsys.org/*",
+    "https://grok.com/*",
+    "https://x.ai/*",
+    "https://claude.ai/*",
+    "https://chat.deepseek.com/*",
+    "https://deepseek.com/*",
+    "https://www.perplexity.ai/*",
+    "https://perplexity.ai/*",
+    "https://copilot.microsoft.com/*",
+    "https://www.poe.com/*",
+    "https://poe.com/*",
+    "https://you.com/*",
+    "https://chat.you.com/*",
+    "https://duck.ai/*",
+    "https://meta.ai/*",
+    "https://www.meta.ai/*",
+    "https://chat.mistral.ai/*",
+    "https://chat.qwen.ai/*",
+    "https://kimi.com/*",
+    "https://www.kimi.com/*",
+    "https://felo.ai/*",
+    "https://chat.z.ai/*",
+    "https://chat.minimax.io/*",
+    "https://snadiok4923a.github.io/Thought_Flow2/*",
+    "https://snadiok4923a.github.io/QuestionFlow/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "scripts": ["background.js", "qf-background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": [
+        "utils/debug.js",
+        "content/capture-core.js",
+        "content/selectors-generic.js",
+        "content/selectors-chatgpt.js",
+        "content/selectors-universal.js",
+        "content/universal.js",
+        "content/qf-chatgpt.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "utils/debug.js",
+        "content/capture-core.js",
+        "content/selectors-generic.js",
+        "content/selectors-gemini.js",
+        "content/selectors-universal.js",
+        "content/universal.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://arena.ai/*",
+        "https://www.arena.ai/*",
+        "https://lmarena.ai/*",
+        "https://www.lmarena.ai/*",
+        "https://chat.lmsys.org/*",
+        "https://grok.com/*",
+        "https://grok.x.ai/*",
+        "https://x.ai/*",
+        "https://claude.ai/*",
+        "https://chat.deepseek.com/*",
+        "https://deepseek.com/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.poe.com/*",
+        "https://poe.com/*",
+        "https://you.com/*",
+        "https://chat.you.com/*",
+        "https://duck.ai/*",
+        "https://meta.ai/*",
+        "https://www.meta.ai/*",
+        "https://chat.mistral.ai/*",
+        "https://chat.qwen.ai/*",
+        "https://kimi.com/*",
+        "https://www.kimi.com/*",
+        "https://felo.ai/*",
+        "https://chat.z.ai/*",
+        "https://chat.minimax.io/*"
+      ],
+      "js": [
+        "utils/debug.js",
+        "content/capture-core.js",
+        "content/selectors-generic.js",
+        "content/selectors-universal.js",
+        "content/universal.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://snadiok4923a.github.io/Thought_Flow2/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content/thoughtflow-bridge.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://snadiok4923a.github.io/QuestionFlow/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content/site-bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "StudyFlow",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

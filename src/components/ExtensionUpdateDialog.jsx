@@ -49,9 +49,9 @@ export default function ExtensionUpdateDialog({ installedVersion, latestVersion,
         <div className="flex items-start gap-3">
           <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 p-2.5 text-purple-300"><RefreshCw size={22} /></div>
           <div className="min-w-0 flex-1">
-            <h2 id="extension-update-title" className="text-base font-semibold">Extension update available</h2>
+            <h2 id="extension-update-title" className="flex items-center gap-2 text-base font-semibold"><img src={import.meta.env.BASE_URL + "studyflow-logo.svg"} alt="" className="h-5 w-5 rounded" />StudyFlow update available</h2>
             <p id="extension-update-description" className="mt-1 text-xs leading-relaxed text-zinc-400">
-              {installedVersion ? "A newer version of ThoughtFlow AI Capture is available." : "Your installed extension does not report its version. Update for best compatibility."}
+              {installedVersion ? "A newer version of StudyFlow is available." : "Your installed StudyFlow extension does not report its version. Update for best compatibility."}
             </p>
           </div>
         </div>
@@ -60,7 +60,7 @@ export default function ExtensionUpdateDialog({ installedVersion, latestVersion,
           <ArrowRight size={15} className="text-zinc-500" />
           <div><div className="text-[10px] text-zinc-500">New version</div><div className="mt-1 font-mono text-sm font-semibold text-purple-200">{latestVersion}</div></div>
         </div>
-        <a href={extensionDownloadUrl(import.meta.env.BASE_URL, latestVersion)} download="thoughtflow-capture.zip"
+        <a href={extensionDownloadUrl(import.meta.env.BASE_URL, latestVersion)} download="StudyFlow.zip"
           onClick={() => setDownloaded(true)} className="flex items-center justify-center gap-2 rounded-lg bg-purple-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-purple-500">
           <Download size={16} />{downloaded ? "Download again" : "Update Now"}
         </a>
