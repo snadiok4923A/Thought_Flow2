@@ -243,6 +243,13 @@ async function qfNotesRelay(type, payload) {
       version: qfVersion(),
     };
   }
+  if (type === "TF_NOTES_LIST") {
+    return {
+      ok: Boolean(result.received && result.ok),
+      nodes: Array.isArray(result.nodes) ? result.nodes : [],
+      reason: result.reason || result.error,
+    };
+  }
   return {
     ok: Boolean(result.ok),
     action: result.action,
@@ -280,6 +287,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case "QF_NOTES_STATUS": respond(qfNotesRelay("TF_NOTES_PING", null)); return true;
     case "QF_NOTES_ENSURE_CHAPTER": respond(qfNotesRelay("TF_NOTES_ENSURE_CHAPTER", message.payload || {})); return true;
     case "QF_NOTES_DELIVER": respond(qfNotesRelay("TF_NOTES_DELIVER", message.payload || {})); return true;
+    case "QF_NOTES_LIST": respond(qfNotesRelay("TF_NOTES_LIST", null)); return true;
     default: return;
   }
 });

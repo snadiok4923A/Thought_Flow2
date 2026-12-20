@@ -168,16 +168,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   // QuestionFlow chapter notes: relay one note message from the extension
   // background to the ThoughtFlow page and return its acknowledgement.
-  if (msg.type === "TF_NOTES_PING" || msg.type === "TF_NOTES_ENSURE_CHAPTER" || msg.type === "TF_NOTES_DELIVER") {
+  if (msg.type === "TF_NOTES_PING" || msg.type === "TF_NOTES_ENSURE_CHAPTER" || msg.type === "TF_NOTES_DELIVER" || msg.type === "TF_NOTES_LIST") {
     const requestId = msg.requestId || `notes-${Date.now()}`;
     awaitAck(requestId, sendResponse);
     const source = msg.type === "TF_NOTES_PING" ? "questionflow-notes-ping"
       : msg.type === "TF_NOTES_ENSURE_CHAPTER" ? "questionflow-notes-ensure-chapter"
+      : msg.type === "TF_NOTES_LIST" ? "questionflow-notes-list-chapters"
       : "questionflow-notes-deliver";
     window.postMessage({ source, requestId, payload: msg.payload }, window.location.origin);
     return true;
   }
 });
+
 
 window.addEventListener("message", (event) => {
   if (event.source !== window) return;

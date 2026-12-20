@@ -61,6 +61,17 @@ function normalizeMarks(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+function normalizeStructure(value) {
+  if (value === undefined || value === null) return undefined;
+  return value === 'linked' ? 'linked' : value === 'single' ? 'single' : null;
+}
+
+function normalizeNodeRef(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() && value.length <= 200) return value.trim();
+  return undefined;
+}
+
 /** Deterministic short hash for answer-change detection (not used for security). */
 export function notesHash(value) {
   const text = String(value ?? '');
@@ -113,6 +124,12 @@ export function validateDelivery(payload) {
   if (payload.parentNodeId !== undefined && !isOptionalText(payload.parentNodeId, 200)) {
     return { ok: false, reason: 'invalid' };
   }
+  const structure = normalizeStructure(payload.structure);
+  if (structure === null) return { ok: false, reason: 'invalid' };
+  if (payload.existingNodeId !== undefined && payload.existingNodeId !== null &&
+      normalizeNodeRef(payload.existingNodeId) === undefined) {
+    return { ok: false, reason: 'invalid' };
+  }
   return {
     ok: true,
     value: {
@@ -132,6 +149,8 @@ export function validateDelivery(payload) {
       fingerprint: typeof payload.fingerprint === 'string' ? payload.fingerprint : '',
       mode: payload.mode === 'manual' ? 'manual' : 'auto',
       parentNodeId: normalizeParentId(payload.parentNodeId),
+      structure: structure || 'single',
+      existingNodeId: normalizeNodeRef(payload.existingNodeId),
     },
   };
 }
@@ -153,6 +172,12 @@ export function validateEnsureChapter(payload) {
   if (payload.parentNodeId !== undefined && !isOptionalText(payload.parentNodeId, 200)) {
     return { ok: false, reason: 'invalid' };
   }
+  const ensureStructure = normalizeStructure(payload.structure);
+  if (ensureStructure === null) return { ok: false, reason: 'invalid' };
+  if (payload.existingNodeId !== undefined && payload.existingNodeId !== null &&
+      normalizeNodeRef(payload.existingNodeId) === undefined) {
+    return { ok: false, reason: 'invalid' };
+  }
   return {
     ok: true,
     value: {
@@ -163,6 +188,8 @@ export function validateEnsureChapter(payload) {
       chapterTitle: payload.chapterTitle.trim(),
       chapterOrder: normalizeOrder(payload.chapterOrder),
       parentNodeId: normalizeParentId(payload.parentNodeId),
+      structure: ensureStructure || 'single',
+      existingNodeId: normalizeNodeRef(payload.existingNodeId),
     },
   };
 }
@@ -241,6 +268,23 @@ export function normalizeNotesLedger(raw) {
         };
       }
     }
+    const children = {};
+    if (record.children && typeof record.children === 'object' && !Array.isArray(record.children)) {
+      for (const [questionId, child] of Object.entries(record.children)) {
+        if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
+        if (typeof child.nodeId !== 'string' && typeof child.nodeId !== 'number') continue;
+        if (typeof child.renderedEntry !== 'string') continue;
+        children[questionId] = {
+          questionId: typeof child.questionId === 'string' ? child.questionId : questionId,
+          questionNumber: typeof child.questionNumber === 'string' ? child.questionNumber : '',
+          order: normalizeOrder(child.order),
+          seq: normalizeOrder(child.seq),
+          nodeId: child.nodeId,
+          renderedEntry: child.renderedEntry,
+          answerHash: typeof child.answerHash === 'string' ? child.answerHash : '',
+        };
+      }
+    }
     chapters[key] = {
       nodeId: record.nodeId,
       sessionId: typeof record.sessionId === 'string' ? record.sessionId : '',
@@ -250,6 +294,8 @@ export function normalizeNotesLedger(raw) {
       chapterOrder: normalizeOrder(record.chapterOrder),
       renderedNote: typeof record.renderedNote === 'string' ? record.renderedNote : undefined,
       userEdited: Boolean(record.userEdited),
+      structure: record.structure === 'linked' ? 'linked' : 'single',
+      children,
       entries,
     };
   }
@@ -304,6 +350,7 @@ function failure(reason, tree, ledger) {
 }
 
 function entryCount(record) {
+  if (record.structure === 'linked') return Object.keys(record.children || {}).length;
   return Object.keys(record.entries || {}).length;
 }
 
@@ -314,6 +361,19 @@ function nextSequence(entries) {
     if (seq > max) max = seq;
   }
   return max + 1;
+}
+
+function childSequence(children) {
+  let max = nextSequence(children) - 1;
+  const list = Object.values(children || {});
+  if (list.length) max = Math.max(max, ...list.map((item) => normalizeOrder(item?.seq)));
+  return max + 1;
+}
+
+function childTitle(data) {
+  const number = typeof data.questionNumber === 'string' && data.questionNumber ? `Q${data.questionNumber}. ` : '';
+  const text = String(data.questionText || '').replace(/\s+/g, ' ').trim();
+  return `${number}${text}`.slice(0, 80).trim() || 'Question';
 }
 
 function resolveParentId(tree, parentNodeId) {
@@ -347,6 +407,8 @@ function chapterRecordFrom(data) {
     chapterOrder: data.chapterOrder,
     renderedNote: undefined,
     userEdited: false,
+    structure: data.structure === 'linked' ? 'linked' : 'single',
+    children: {},
     entries: {},
   };
 }
@@ -387,9 +449,18 @@ export function applyChapterDelivery({ tree, ledger, payload, direction = 'right
   if (data.sessionTitle) record.sessionTitle = data.sessionTitle;
   record.chapterTitle = data.chapterTitle;
   record.chapterOrder = data.chapterOrder;
+  record.structure = data.structure || record.structure || 'single';
+  if (!record.children) record.children = { ...(previousRecord?.children || {}) };
+  if (data.existingNodeId !== undefined) record.existingNodeId = data.existingNodeId;
 
   const entryHtml = buildChapterEntryHtml(data);
   const answerHash = notesHash(`${data.answer}\u0000${data.answerHtml || ''}`);
+
+  // Option A: one parent chapter node with one connected child note per question.
+  if (record.structure === 'linked') {
+    return applyLinkedDelivery({ tree, data, record, nextLedger, entryHtml, answerHash, direction });
+  }
+
   const existingEntry = record.entries[data.questionId];
   const nextEntry = {
     questionId: data.questionId,
@@ -475,9 +546,83 @@ export function applyChapterDelivery({ tree, ledger, payload, direction = 'right
 }
 
 /**
+ * Linked chapter delivery: the chapter node holds the chapter title and its
+ * notes stay untouched; each question gets exactly one child note under it.
+ * Retries find the recorded child by stable question id and never duplicate it.
+ */
+function applyLinkedDelivery({ tree, data, record, nextLedger, entryHtml, answerHash, direction }) {
+  const children = { ...(record.children || {}) };
+  record.children = children;
+
+  let baseTree = tree;
+  let chapterNode = record.nodeId !== null && record.nodeId !== undefined
+    ? findNodeById(baseTree, record.nodeId)
+    : null;
+  if (!chapterNode && data.existingNodeId !== undefined) {
+    const linked = findNodeById(baseTree, data.existingNodeId);
+    if (linked) chapterNode = linked;
+  }
+  if (!chapterNode) {
+    const parentId = resolveParentId(baseTree, data.parentNodeId);
+    const created = createChapterNode(baseTree, parentId, direction, data.chapterTitle, '');
+    if (!created) return failure('error', tree, nextLedger);
+    baseTree = created.tree;
+    chapterNode = findNodeById(baseTree, created.nodeId);
+    record.renderedNote = '';
+  }
+  if (!chapterNode) return failure('error', tree, nextLedger);
+  const chapterId = chapterNode.id;
+  record.nodeId = chapterId;
+  if (record.renderedNote === undefined) record.renderedNote = String(chapterNode.notes ?? '');
+
+  const existingChild = children[data.questionId];
+  const childNode = existingChild ? findNodeById(baseTree, existingChild.nodeId) : null;
+
+  if (childNode && existingChild) {
+    const childNotes = String(childNode.notes ?? '');
+    if (childNotes === existingChild.renderedEntry && existingChild.answerHash === answerHash &&
+        existingChild.renderedEntry === entryHtml) {
+      nextLedger.chapters[data.chapterKey] = record;
+      return success('duplicate', false, tree, nextLedger, record, undefined);
+    }
+    // A child note the user edited by hand is never rebuilt inside this answer.
+    if (childNotes !== existingChild.renderedEntry) return failure('note-edited', tree, nextLedger);
+    const nextTree = updateNodeInTree(baseTree, childNode.id, { notes: entryHtml });
+    children[data.questionId] = {
+      ...existingChild,
+      questionId: data.questionId,
+      questionNumber: data.questionNumber,
+      order: data.order,
+      nodeId: childNode.id,
+      renderedEntry: entryHtml,
+      answerHash,
+    };
+    nextLedger.chapters[data.chapterKey] = record;
+    return success('updated', true, nextTree, nextLedger, record, childNode.id);
+  }
+
+  const seq = existingChild ? normalizeOrder(existingChild.seq) : childSequence(children);
+  const added = addNodeInDirection(baseTree, chapterId, 'right', childTitle(data));
+  if (!added.updatedTree || !added.newNode) return failure('error', tree, nextLedger);
+  const nextTree = updateNodeInTree(added.updatedTree, added.newNode.id, { notes: entryHtml });
+  children[data.questionId] = {
+    questionId: data.questionId,
+    questionNumber: data.questionNumber,
+    order: data.order,
+    seq,
+    nodeId: added.newNode.id,
+    renderedEntry: entryHtml,
+    answerHash,
+  };
+  nextLedger.chapters[data.chapterKey] = record;
+  return success(existingChild ? 'updated' : 'child-created', true, nextTree, nextLedger, record, added.newNode.id);
+}
+
+/**
  * Ensures the next chapter note exists before its first answer arrives. An
  * existing chapter node is left untouched; a new chapter gets exactly one
- * empty note under the destination parent.
+ * empty note under the destination parent. An existingNodeId adopts an
+ * existing ThoughtFlow node as the chapter node without changing its notes.
  */
 export function applyEnsureChapter({ tree, ledger, payload, direction = 'right' }) {
   const validation = validateEnsureChapter(payload);
@@ -489,21 +634,35 @@ export function applyEnsureChapter({ tree, ledger, payload, direction = 'right' 
   const nextLedger = { version: 1, chapters: { ...baseLedger.chapters } };
   const previousRecord = nextLedger.chapters[data.chapterKey];
   const record = previousRecord
-    ? { ...previousRecord, entries: { ...(previousRecord.entries || {}) } }
+    ? { ...previousRecord, entries: { ...(previousRecord.entries || {}) }, children: { ...(previousRecord.children || {}) } }
     : chapterRecordFrom(data);
   record.sessionId = data.sessionId;
   if (data.sessionTitle) record.sessionTitle = data.sessionTitle;
   record.chapterTitle = data.chapterTitle;
   record.chapterOrder = data.chapterOrder;
+  record.structure = data.structure || record.structure || 'single';
 
-  const existingNode = record.nodeId ? findNodeById(tree, record.nodeId) : null;
+  const existingNode = record.nodeId !== null && record.nodeId !== undefined
+    ? findNodeById(tree, record.nodeId)
+    : null;
   if (existingNode) {
     record.nodeId = existingNode.id;
     nextLedger.chapters[data.chapterKey] = record;
     return success('duplicate', false, tree, nextLedger, record, undefined);
   }
 
-  const nextNotes = renderChapterNote(record.entries);
+  // Link an existing ThoughtFlow node as this chapter without touching its notes.
+  if (data.existingNodeId !== undefined) {
+    const linked = findNodeById(tree, data.existingNodeId);
+    if (linked) {
+      record.nodeId = linked.id;
+      record.renderedNote = typeof linked.notes === 'string' ? linked.notes : '';
+      nextLedger.chapters[data.chapterKey] = record;
+      return success('linked', false, tree, nextLedger, record, undefined);
+    }
+  }
+
+  const nextNotes = record.structure === 'linked' ? '' : renderChapterNote(record.entries);
   const parentId = resolveParentId(tree, data.parentNodeId);
   const created = createChapterNode(tree, parentId, direction, data.chapterTitle, nextNotes);
   if (!created) return failure('error', tree, ledger);
@@ -511,6 +670,25 @@ export function applyEnsureChapter({ tree, ledger, payload, direction = 'right' 
   record.renderedNote = nextNotes;
   nextLedger.chapters[data.chapterKey] = record;
   return success('chapter-created', true, created.tree, nextLedger, record, created.nodeId);
+}
+
+/** Chapter candidates for the QuestionFlow link menu. */
+export function listChapterNodes(tree) {
+  if (!isTree(tree)) return [];
+  const out = [];
+  const walk = (node, parentId) => {
+    if (!node || out.length >= 300) return;
+    const children = [...(node.rightChildren || []), ...(node.children || [])];
+    out.push({
+      id: node.id,
+      title: String(node.text ?? '').replace(/\s+/g, ' ').trim() || 'Untitled',
+      parentId: parentId === null ? null : parentId,
+      hasChildren: children.length > 0,
+    });
+    for (const child of children) walk(child, node.id);
+  };
+  walk(tree, null);
+  return out;
 }
 
 /** Small public acknowledgement shape sent back through the bridge. */
@@ -523,5 +701,12 @@ export function toNotesAck(result) {
     chapterKey: result.chapterKey,
     nodeId: result.nodeId,
     entryCount: result.entryCount,
+    // Linked mode only adds these fields; the single-note ack shape is unchanged.
+    ...(result.structure === 'linked' || result.structureFlag === 'linked'
+      ? { structure: 'linked', childNodeId: result.updatedNodeId ?? null }
+      : {}),
+    ...(result.action === 'linked' || result.action === 'child-created'
+      ? { structure: 'linked', childNodeId: result.updatedNodeId ?? null }
+      : {}),
   };
 }

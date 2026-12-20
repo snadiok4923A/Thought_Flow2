@@ -179,6 +179,9 @@ function createAutoGrant() {
       if (data.action === "notes-deliver") {
         return await api.runtime.sendMessage({ type: "QF_NOTES_DELIVER", payload: data.payload })
       }
+      if (data.action === "notes-list-chapters") {
+        return await api.runtime.sendMessage({ type: "QF_NOTES_LIST" })
+      }
       return { ok: false, error: "unknown-action:" + String(data.action).slice(0, 80), version: version() }
     } catch (error) {
       const result = { ok: false, error: (error && error.message) || "extension-unavailable", version: version() }

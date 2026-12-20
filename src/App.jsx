@@ -48,6 +48,7 @@ import { probeCaptureBridge } from './utils/extensionSetup';
 import {
   applyChapterDelivery,
   applyEnsureChapter,
+  listChapterNodes,
   readNotesLedger,
   saveNotesLedger,
   toNotesAck
@@ -1777,6 +1778,7 @@ export default function ThoughtFlowApp() {
       if (!data || typeof data.source !== 'string') return;
       if (data.source !== 'questionflow-notes-ping' &&
           data.source !== 'questionflow-notes-deliver' &&
+          data.source !== 'questionflow-notes-list-chapters' &&
           data.source !== 'questionflow-notes-ensure-chapter') return;
       const requestId = data.requestId;
       if (data.source === 'questionflow-notes-ping') {
@@ -1788,6 +1790,15 @@ export default function ThoughtFlowApp() {
           hasBoard: Boolean(tree),
           boardTitle: tree && typeof tree.text === 'string' ? tree.text : ''
         });
+        return;
+      }
+      if (data.source === 'questionflow-notes-list-chapters') {
+        const tree = treeDataRef.current;
+        if (!tree) {
+          ack(requestId, { received: true, ok: false, reason: 'no-board' });
+          return;
+        }
+        ack(requestId, { received: true, ok: true, nodes: listChapterNodes(tree) });
         return;
       }
       const tree = treeDataRef.current;
